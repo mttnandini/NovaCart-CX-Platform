@@ -25,6 +25,7 @@ All settings are optional for local development. Copy `.env.example` to `.env` o
 | `NOVACART_DELIVERY_MODEL_DIR` | `models/delivery-risk/`. Trusted local directory for versioned dispatch models. |
 | `NOVACART_PUBLIC_DEMO` | Off for local development. Set to `1` for a read-only public demo using synthetic data. Both local model artifacts are disabled in this mode. |
 | `NOVACART_CSV_TEST_MODELS` | Off by default. Set to `1` to permit trusted server-side artifacts for isolated CSV inference in public demo mode. Regular demo views continue to use their existing model restrictions. |
+| `NOVACART_SQUAD_B_CSV_MODEL` | Enabled in the demo Docker image. Uses verified Squad B dispatch coefficients for temporary CSV analysis. Shared Delivery Risk and complaint classification continue to use their own configurations. |
 | `NOVACART_ADMIN_TOKEN` | Unset by default. Server-side bearer token for an authorized private remote workspace. A local loopback workspace can use the Admin role when a token is unset. Public mode blocks writes even with a valid token. |
 | `NOVACART_AI_ASSISTANT_ENABLED` | Off by default. Enables optional OpenAI synthesis. Exact counts and local feedback retrieval remain available without it. |
 | `NOVACART_LLM_MODEL` and `OPENAI_API_KEY` | Required for optional OpenAI synthesis. Set them on the backend. Use a model that supports the Responses API and JSON output. |

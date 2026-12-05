@@ -3,6 +3,9 @@
 import asyncio
 import csv
 import io
+import os
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 from itertools import islice
@@ -21,6 +24,7 @@ from .delivery_model import DEFAULT_THRESHOLD, RAW_FEATURES, calendar_days, conf
 from .imports import ALIASES, FALSE, NULLS, TRUE, normalized
 from .intelligence import analyze, classify_batch, configured_model
 from .operations import csv_text
+from . import squad_b_dispatch
 
 PATH = "/api/test-data"
 MAX_BYTES = 5_000_000
@@ -87,6 +91,12 @@ def read_header(reader):
     return headers
 
 
+def dispatch_schema():
+    if os.getenv("NOVACART_SQUAD_B_CSV_MODEL") == "1":
+        return ("order_id", *squad_b_dispatch.FEATURES), ("dispatch_date",)
+    return SCHEMAS["dispatch"]
+
+
 def detect_test_kind(headers):
     columns = set(headers)
 
@@ -97,7 +107,7 @@ def detect_test_kind(headers):
         return "feedback"
     if has("order_id"):
         outcomes = (has("outcome_known") and has("was_late")) or (has("promised_date") and has("delivered_date"))
-        dispatch = all(normalized(field) in columns for field in RAW_FEATURES)
+        dispatch = all(normalized(field) in columns for field in dispatch_schema()[0])
         if dispatch and not (outcomes and has("delivered_date")):
             return "dispatch"
         if outcomes:
@@ -108,7 +118,7 @@ def detect_test_kind(headers):
 
 
 def parse_csv(reader, headers, kind, deadline):
-    required, optional = SCHEMAS[kind]
+    required, optional = dispatch_schema() if kind == "dispatch" else SCHEMAS[kind]
     count = 0
     try:
         indices = {}
@@ -209,12 +219,15 @@ def analyze_csv(raw, kind, deadline, threshold=DEFAULT_THRESHOLD):
     id_field = SCHEMAS[kind][0][0]
     groups = Counter()
     model = artifact = None
+    squad_b = kind == "dispatch" and bool(dispatch_schema()[1])
+    assumed_dispatch = pd.Timestamp(datetime.now(ZoneInfo("America/New_York")).date()) if squad_b else None
     if kind == "feedback":
         fields = ("feedback_id", "type", "rating", "category", "urgency", "source", "urgency_source", "suggested_action", "review")
         model, _ = configured_model(isolated_test=True)
     elif kind == "dispatch":
         fields = ("order_id", "risk_probability", "risk_level", "risk_threshold", "source", "model_version", "suggested_action")
-        artifact = configured_delivery_model(isolated_test=True)
+        if not squad_b:
+            artifact = configured_delivery_model(isolated_test=True)
     else:
         fields = ("order_id", "carrier", "region", "observed_outcome", "dispatch_date", "promised_date", "delivered_date")
 
@@ -224,6 +237,9 @@ def analyze_csv(raw, kind, deadline, threshold=DEFAULT_THRESHOLD):
         check_time(deadline)
         if not records:
             invalid = {}
+        elif squad_b:
+            squad_scores, problems = squad_b_dispatch.score_batch(records, assumed_dispatch)
+            invalid = {number: [problem] for number, problem in problems.items()}
         elif kind == "dispatch":
             frame = pd.DataFrame.from_dict(records, orient="index").reindex(columns=list(RAW_FEATURES))
             prepared = prepare_features(frame)
@@ -278,7 +294,8 @@ def analyze_csv(raw, kind, deadline, threshold=DEFAULT_THRESHOLD):
                 groups[outcome] += 1
             continue
 
-        scores = score_dispatch(artifact, prepared.loc[list(records)]) if artifact else {}
+        scores = ({number: squad_scores[number] for number in records}
+                  if squad_b else score_dispatch(artifact, prepared.loc[list(records)]) if artifact else {})
         scored += len(scores)
         for number, row in records.items():
             check_time(deadline)
@@ -290,9 +307,9 @@ def analyze_csv(raw, kind, deadline, threshold=DEFAULT_THRESHOLD):
                             "risk_threshold": threshold if score is not None else None,
                             "suggested_action": "Verify carrier scans and dispatch conditions." if high else None,
                             "source": "Dispatch model" if score is not None else "Not available",
-                            "model_version": artifact["version"] if score is not None else None})
+                            "model_version": (squad_b_dispatch.VERSION if squad_b else artifact["version"]) if score is not None else None})
             if len(preview) < 8:
-                preview.append({key: row[key] for key in ("order_id", "dispatch_date", "carrier", "shipping_region")})
+                preview.append({key: row.get(key) for key in ("order_id", "dispatch_date", "carrier", "shipping_region")})
             if score is not None:
                 bucket = min(int(score * 10), 9)
                 groups[f"{bucket * 10}–{(bucket + 1) * 10}%"] += 1
@@ -303,6 +320,9 @@ def analyze_csv(raw, kind, deadline, threshold=DEFAULT_THRESHOLD):
         model_status = ("Dispatch model inference on the uploaded features. This is not a held-out evaluation."
                         if scored else "Model not configured. No delivery-risk probabilities were generated." if results
                         else "No valid dispatch records to score.")
+        if squad_b and scored:
+            model_status = ("Squad B dispatch model. If dispatch date is blank, the model assumes today "
+                            "in America/New_York. Uploaded outcomes are ignored.")
     else:
         model_status = "Historical delivery performance from observed outcomes. Unknown outcomes are excluded from the late rate."
     check_time(deadline)

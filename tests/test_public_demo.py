@@ -13,6 +13,7 @@ def test_public_demo_isolated_and_read_only(tmp_path):
     env = {
         **os.environ,
         "NOVACART_PUBLIC_DEMO": "1",
+        "NOVACART_SQUAD_B_CSV_MODEL": "1",
         "NOVACART_DATABASE_URL": f"sqlite:///{private_database.as_posix()}",
         "NOVACART_STATIC_DIR": str(static),
     }
@@ -39,6 +40,19 @@ with TestClient(app) as client:
                        headers={"Content-Type":"text/csv"}).json()["results"][0]["source"] == "Rules"
     assert client.get("/api/overview").json()["feedback"] == 4
     assert client.get("/api/tickets/TEST-ONLY").status_code == 404
+    dispatch = ("order_id,order_date,dispatch_date,carrier,main_category,service_level,shipping_region,"
+                "lane_load_ratio,is_first_order,was_late,delivered_date\n"
+                "DEMO-SCORE,2025-12-28,2025-12-31,Pinnacle Courier,Furniture,Expedited,Southwest,1.08,1,0,2026-01-01\n"
+                "DEMO-COMPARE,2025-12-28,2025-12-31,Pinnacle Courier,Furniture,Expedited,Southwest,1.08,1,1,2026-01-09\n"
+                "DEMO-UNKNOWN,2025-12-28,2025-12-31,Unknown,Furniture,Expedited,Southwest,1.08,1,,\n")
+    response = client.post("/api/test-data?kind=dispatch", content=dispatch, headers={"Content-Type":"text/csv"})
+    assert response.status_code == 200, response.text
+    scored = response.json()
+    assert scored["scored"] == scored["high_risk"] == 2
+    first, second = scored["results"]
+    assert first["risk_probability"] == second["risk_probability"]
+    assert first["model_version"] == "squad-b-dispatch-2026-12-05"
+    assert all(not order["order_id"].startswith("DEMO-SCORE") for order in client.get("/api/orders").json()["items"])
     historical = client.post("/api/test-data?kind=order_analytics",
                              content=b"order_id,outcome_known,was_late\nDEMO-TEST,1,1\n",
                              headers={"Content-Type":"text/csv"}).json()

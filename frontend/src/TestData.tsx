@@ -26,7 +26,7 @@ const previewColumns: Record<Kind, string[]> = {
 }
 const instructions: Record<Kind, string> = {
   feedback: 'Use feedback_with_orders.csv or a CSV with feedback_id and text. Feedback dates and ratings are optional.',
-  dispatch: 'Use orders_at_dispatch.csv. Required columns are order_id, order_date, dispatch_date, order_amount, discount_amount, items, is_first_order, account_age_days, lane_load_ratio, main_category, carrier, service_level and shipping_region.',
+  dispatch: 'For the Squad B demo, use orders_to_dispatch_example.csv with order_id, order_date, carrier, main_category, service_level, shipping_region, lane_load_ratio and is_first_order. Include dispatch_date for historical files. Local installations using the original model also require dispatch_date, order_amount, discount_amount, items and account_age_days.',
   order_analytics: 'Use orders_analysis.csv or a CSV with order_id and outcome_known plus was_late, or promised_date plus delivered_date. Carrier and shipping region are optional.',
 }
 

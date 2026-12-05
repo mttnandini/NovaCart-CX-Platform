@@ -9,7 +9,7 @@ RUN npm run build
 FROM python:3.12-slim-bookworm
 WORKDIR /app
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
-    NOVACART_PUBLIC_DEMO=1 NOVACART_STATIC_DIR=/app/frontend/dist
+    NOVACART_PUBLIC_DEMO=1 NOVACART_SQUAD_B_CSV_MODEL=1 NOVACART_STATIC_DIR=/app/frontend/dist
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt \
     && useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin novacart
