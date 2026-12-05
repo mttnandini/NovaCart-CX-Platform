@@ -5,7 +5,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from dotenv import load_dotenv
-from sqlalchemy import JSON, String, create_engine, event, inspect
+from sqlalchemy import JSON, String, create_engine, event, inspect, true
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 load_dotenv()
@@ -14,12 +15,37 @@ PUBLIC_CSV_MODELS = os.getenv("NOVACART_CSV_TEST_MODELS", "").strip().lower() in
 demo_storage = TemporaryDirectory(prefix="novacart-public-demo-") if PUBLIC_DEMO else None
 url = (f"sqlite:///{Path(demo_storage.name, 'demo.sqlite3').as_posix()}" if demo_storage else
        os.getenv("NOVACART_DATABASE_URL", "sqlite:///./novacart.sqlite3"))
-engine = create_engine(url)
+POSTGRES_LOCK = 638224751
 
-if engine.dialect.name == "sqlite":
-    @event.listens_for(engine, "connect")
-    def configure_sqlite(connection, _):
-        connection.execute("PRAGMA foreign_keys = ON")
+
+def create_database_engine(database_url):
+    target = make_url(database_url)
+    if target.drivername in {"postgres", "postgresql"}:
+        target = target.set(drivername="postgresql+psycopg")
+    if target.get_backend_name() == "postgresql":
+        database = create_engine(target, pool_pre_ping=True, pool_size=3, max_overflow=2)
+
+        @event.listens_for(database, "connect")
+        def configure_postgres(connection, _):
+            # Keep application tables outside Supabase's exposed public schema.
+            connection.autocommit = True
+            try:
+                with connection.cursor() as cursor:
+                    cursor.execute("SET SESSION search_path TO novacart")
+            finally:
+                connection.autocommit = False
+
+        return database
+
+    database = create_engine(target)
+    if database.dialect.name == "sqlite":
+        @event.listens_for(database, "connect")
+        def configure_sqlite(connection, _):
+            connection.execute("PRAGMA foreign_keys = ON")
+    return database
+
+
+engine = create_database_engine(url)
 
 Session = sessionmaker(engine, expire_on_commit=False)
 
@@ -61,7 +87,7 @@ class Feedback(Base):
     assignee: Mapped[str] = mapped_column(default="")
     action: Mapped[str] = mapped_column(default="Required")
     intelligence: Mapped[dict] = mapped_column(JSON)
-    active: Mapped[bool] = mapped_column(default=True, server_default="1")
+    active: Mapped[bool] = mapped_column(default=True, server_default=true())
 
 
 class Dataset(Base):
@@ -149,11 +175,23 @@ class WarehouseCutoff(Base):
 
 
 def initialize_schema(database):
-    Base.metadata.create_all(database)
     with database.begin() as connection:
+        if connection.dialect.name == "postgresql":
+            connection.exec_driver_sql(f"SELECT pg_advisory_xact_lock({POSTGRES_LOCK})")
+            connection.exec_driver_sql("CREATE SCHEMA IF NOT EXISTS novacart")
+        elif connection.dialect.name == "sqlite":
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+        Base.metadata.create_all(connection)
         columns = inspect(connection).get_columns("feedback")
         if "active" not in {column["name"] for column in columns}:
             connection.exec_driver_sql("ALTER TABLE feedback ADD COLUMN active BOOLEAN NOT NULL DEFAULT TRUE")
         for table in ("labels", "urgency_labels"):
             if "text_digest" not in {column["name"] for column in inspect(connection).get_columns(table)}:
                 connection.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN text_digest VARCHAR")
+
+
+def begin_read_snapshot(db):
+    if db.get_bind().dialect.name == "postgresql":
+        db.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+    else:
+        db.connection().exec_driver_sql("BEGIN")

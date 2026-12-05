@@ -1,14 +1,14 @@
 import json
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 
 import pytest
 from fastapi.testclient import TestClient
 from pypdf import PdfReader
-from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from backend import main
-from backend.db import Base, Feedback, initialize_schema
+from backend.db import Feedback, initialize_schema
 
 ADMIN = {"x-workspace-role": "admin"}
 AGENT = {"x-workspace-role": "agent"}
@@ -26,14 +26,12 @@ O2,C2,,East,Freight,2025-02-21
 
 
 @pytest.fixture
-def client(tmp_path, monkeypatch):
+def client(workspace_engine, tmp_path, monkeypatch):
     monkeypatch.setenv("NOVACART_DELIVERY_MODEL_DIR", str(tmp_path / "delivery-models"))
-    engine = create_engine(f"sqlite:///{tmp_path / 'test.sqlite3'}")
-    monkeypatch.setattr(main, "engine", engine)
-    monkeypatch.setattr(main, "Session", sessionmaker(engine))
+    monkeypatch.setattr(main, "engine", workspace_engine)
+    monkeypatch.setattr(main, "Session", sessionmaker(workspace_engine))
     with TestClient(main.app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as client:
         yield client
-    engine.dispose()
 
 
 def upload(client, data=FEEDBACK, kind="feedback", mode="confirm", headers=ADMIN, mapping="{}"):
@@ -310,9 +308,21 @@ def test_batch_failure_is_atomic(client):
     invalid = ("bad.csv", '"unterminated', "auto")
     preview = batch(client, [valid, invalid], "preview").json()["files"]
     assert preview[0]["ready"] == 1 and "Could not read" in preview[1]["error"]
+    initial_publication = client.get("/api/publication").json()
     assert batch(client, [valid, invalid]).status_code == 422
+    assert client.get("/api/publication").json() == initial_publication
     assert client.get("/api/imports").json() == []
     assert client.get("/api/overview").json()["orders"] == 0
+    assert batch(client, [valid]).json() == {"imported": 1, "files": [1]}
+
+
+def test_concurrent_batches_publish_each_source_once(client):
+    files = [("orders.csv", ORDERS, "orders"), ("feedback.csv", FEEDBACK, "feedback")]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        requests = [pool.submit(batch, client, files) for _ in range(2)]
+        assert sorted(request.result().status_code for request in requests) == [200, 409]
+    assert len(client.get("/api/imports").json()) == 2
+    assert client.get("/api/publication").json()["feedback"] == 3
 
 
 def test_replace_delete_and_archive_preserves_ticket_work(client):
@@ -360,17 +370,33 @@ def test_pdf_download_with_and_without_records(client):
     assert any(op == b"re" for page in pdf.pages for _, op in page.get_contents().operations)
 
 
-def test_existing_sqlite_feedback_schema_migrates_without_changing_ticket_data(tmp_path):
-    engine = create_engine(f"sqlite:///{tmp_path / 'legacy.sqlite3'}")
-    Base.metadata.create_all(engine)
+def test_existing_schema_migrates_without_changing_ticket_data(workspace_engine):
+    engine = workspace_engine
+    initialize_schema(engine)
     with engine.begin() as connection:
+        if connection.dialect.name == "postgresql":
+            assert connection.exec_driver_sql("SELECT current_schema()").scalar_one() == "novacart"
+            assert connection.exec_driver_sql("SELECT to_regclass('public.feedback')").scalar_one() is None
         connection.execute(Feedback.__table__.insert().values(
             id="old", data={"text": "Existing complaint"}, complaint=True,
             status="Pending", assignee="Agent A", action="Approved", intelligence={"urgency": "High"}))
         connection.exec_driver_sql("ALTER TABLE feedback DROP COLUMN active")
+        for table in ("labels", "urgency_labels"):
+            connection.exec_driver_sql(f"ALTER TABLE {table} DROP COLUMN text_digest")
+    initialize_schema(engine)
     initialize_schema(engine)
     with sessionmaker(engine)() as db:
         feedback = db.get(Feedback, "old")
         assert feedback.active
         assert (feedback.status, feedback.assignee, feedback.action) == ("Pending", "Agent A", "Approved")
-    engine.dispose()
+
+
+def test_publication_persists_across_restart(client, workspace_engine):
+    files = [("orders.csv", ORDERS, "orders"), ("feedback.csv", FEEDBACK, "feedback")]
+    assert batch(client, files).json() == {"imported": 5, "files": [2, 3]}
+    before = client.get("/api/publication").json()
+    workspace_engine.dispose()
+    with TestClient(main.app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as restarted:
+        assert restarted.get("/api/publication").json() == before
+        assert len(restarted.get("/api/imports").json()) == 2
+        assert restarted.get("/api/order-tracking", params={"order_id": "O1"}).json()["from_csv"]

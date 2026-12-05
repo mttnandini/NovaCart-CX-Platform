@@ -2,7 +2,7 @@ from collections import defaultdict
 
 from fastapi import HTTPException
 
-from .db import Dataset, Extract, Feedback, Import, Label, Order, SourceRow, UrgencyLabel, text_digest
+from .db import POSTGRES_LOCK, Dataset, Extract, Feedback, Import, Label, Order, SourceRow, UrgencyLabel, text_digest
 from .delivery import delivery_summary
 from .imports import ORDER_KINDS, prepare
 from .intelligence import analyze
@@ -22,7 +22,7 @@ def inventory(db):
                      comparison=extract.comparison) if (extract := extracts.get(row.id)) else {}),
              "status": states[row.id].status if row.id in states else "Legacy"}
             for row in db.query(Import).outerjoin(Dataset, Import.id == Dataset.id)
-            .order_by(Import.created.desc(), Dataset.sequence.desc(), Import.id)]
+            .order_by(Import.created.desc(), Dataset.sequence.desc().nulls_last(), Import.id)]
 
 
 def dataset_for(db, ident):
@@ -262,6 +262,8 @@ def commit_dataset(db, raw, filename, kind, mapping, replace=None, overlap_feedb
 def lock_sources(db):
     if db.bind.dialect.name == "sqlite":
         db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+    elif db.bind.dialect.name == "postgresql":
+        db.connection().exec_driver_sql(f"SELECT pg_advisory_xact_lock({POSTGRES_LOCK})")
 
 
 def delete_dataset(db, ident):

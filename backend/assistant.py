@@ -10,7 +10,7 @@ from time import monotonic
 import httpx
 from sqlalchemy import select
 
-from .db import Dataset, Feedback, Import, Order
+from .db import Dataset, Feedback, Import, Order, begin_read_snapshot
 from .delivery import actual_outcome, delivery_summary, filter_orders
 from .intelligence import RULES
 from .search_index import publication, retrieve
@@ -219,8 +219,7 @@ def describe(db, question, filters):
 
 
 def answer_question(db, question, filters):
-    # SQLite's default SELECT mode does not start a transaction. Pin one consistent read snapshot.
-    db.connection().exec_driver_sql("BEGIN")
+    begin_read_snapshot(db)
     result, evidence, prioritize = describe(db, question, filters)
     db.rollback()
     if not evidence:

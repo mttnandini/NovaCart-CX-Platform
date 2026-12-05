@@ -52,6 +52,17 @@ export function workspaceAuthorization() {
   return workspaceToken ? 'Bearer ' + workspaceToken : ''
 }
 
+export async function workspaceFetch(url: string, options: RequestInit = {}) {
+  const headers = new Headers(options.headers)
+  const authorization = workspaceAuthorization()
+  if (authorization) headers.set('Authorization', authorization)
+  const response = await fetch('/api' + url, { ...options, headers })
+  if (response.headers.has('WWW-Authenticate') && authorization && authorization === workspaceAuthorization()) {
+    window.dispatchEvent(new CustomEvent('novacart-access-lost', { detail: response.status }))
+  }
+  return response
+}
+
 export class ApiError extends Error {
   constructor(message: string, public readonly status: number) {
     super(message)
@@ -61,9 +72,7 @@ export class ApiError extends Error {
 export async function api<T>(url: string, role: Role, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers)
   headers.set('x-workspace-role', role)
-  const authorization = workspaceAuthorization()
-  if (authorization) headers.set('Authorization', authorization)
-  const response = await fetch('/api' + url, { ...options, headers })
+  const response = await workspaceFetch(url, { ...options, headers })
   const result = await response.json().catch(() => null)
   if (!response.ok || result === null) {
     const detail = result?.detail

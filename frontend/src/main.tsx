@@ -10,6 +10,7 @@ import { DeliveryRisk } from './SprintViews'
 import { TestData } from './TestData'
 import { Queue, TicketDrawer } from './TicketViews'
 import { Walkthrough } from './Walkthrough'
+import { WorkspaceEntry } from './SignIn'
 import { api, useApi } from './api'
 import type { Filters, Role } from './api'
 import './style.css'
@@ -112,7 +113,7 @@ function readPage(): Page {
   return entries.find(entry => entry.id === hash)?.id ?? 'welcome'
 }
 
-function App() {
+function App({ publicDemo, accountEmail, signOut }: { publicDemo: boolean; accountEmail?: string; signOut?: () => void }) {
   const [page, setPage] = useState<Page>(readPage)
   const [role, setRole] = useState<Role>(() => localStorage.getItem('novacart-role') === 'agent' ? 'agent' : 'admin')
   const [revision, setRevision] = useState(0)
@@ -150,7 +151,6 @@ function App() {
     }
   }, [role])
   const alerts = useApi<{ count: number }>('/alerts', role, revision)
-  const demo = useApi<{ public_demo: boolean }>('/demo', role)
   const active = entries.find(entry => entry.id === page)!
   function navigate(next: Page) {
     if (next !== 'imports') setStagedFile(undefined)
@@ -161,7 +161,7 @@ function App() {
   function switchRole(next: Role) {
     setRole(next); localStorage.setItem('novacart-role', next)
   }
-  const common = { role, revision, publicDemo: !!demo.data?.public_demo, refresh: () => setRevision(value => value + 1) }
+  const common = { role, revision, publicDemo, refresh: () => setRevision(value => value + 1) }
   function imported(message: string) {
     setImportMessage(message)
     setFilters({})
@@ -178,7 +178,7 @@ function App() {
             <Icon size={17}/><span>{title}</span>{id === 'urgent' && !!alerts.data?.count && <span className="alert-badge">{alerts.data.count}</span>}
           </button>)}
       </div>)}</nav>
-      <div className="sidebar-footer"><span className="local-dot"/>Local workspace</div>
+      <div className="sidebar-footer"><span className="local-dot"/>{accountEmail || (publicDemo ? 'Public demo' : 'Local workspace')}</div>
     </aside>
     {sidebar && <button className="nav-backdrop" aria-label="Close navigation" onClick={() => setSidebar(false)}/>}
     <div className="content">
@@ -189,12 +189,13 @@ function App() {
         <button className="icon-button bell" aria-label={alerts.data ? alerts.data.count + ' urgent tickets' : 'Urgent response'} onClick={() => navigate('urgent')}>
           <Bell size={18}/>{!!alerts.data?.count && <span/>}
         </button>
-        <select aria-label="Demo workspace role" value={role} onChange={e => switchRole(e.target.value as Role)}>
+        <select aria-label="Workspace view" value={role} onChange={e => switchRole(e.target.value as Role)}>
           <option value="admin">Admin workspace</option><option value="agent">Support Agent workspace</option>
         </select>
+        {signOut && <button className="button" onClick={signOut}>Sign out</button>}
       </div></header>
       <main id="main-content" className="main">
-        {demo.data?.public_demo && <div className="notice">Public demo · Read-only workspace with synthetic data.</div>}
+        {publicDemo && <div className="notice">Public demo · Read-only workspace with synthetic data.</div>}
         {page === 'welcome' ? <Welcome navigate={navigate} enter={next => { switchRole(next); navigate(next === 'admin' ? 'overview' : 'tickets') }}/>
           : <>
             <div className="page-heading"><div><h1>{active.title}</h1><p>{active.description}</p></div>
@@ -209,10 +210,10 @@ function App() {
             </div>}
             {page === 'overview' && importMessage && <div className="notice" role="status">{importMessage} Operations and Insights now use this shared data.
               <button className="button subtle" onClick={() => setImportMessage('')}>Dismiss</button></div>}
-            {page === 'overview' && <Dashboard {...common} onImport={role === 'admin' && !demo.data?.public_demo ? () => navigate('imports') : undefined}
+            {page === 'overview' && <Dashboard {...common} onImport={role === 'admin' && !publicDemo ? () => navigate('imports') : undefined}
               views={entries.filter(entry => ['orders', 'tickets', 'urgent', 'responses', 'customers', 'analytics', 'delivery-risk'].includes(entry.id))
                 .map(entry => ({ title: entry.title, open: () => navigate(entry.id) }))}/>}
-            {page === 'imports' && <DataHub {...common} onImported={imported} publicDemo={!!demo.data?.public_demo}
+            {page === 'imports' && <DataHub {...common} onImported={imported}
               onTest={() => navigate('test-data')} stagedFile={stagedFile}/>}
             {page === 'test-data' && <TestData role={role} publicDemo={common.publicDemo} onImport={file => {
               if (common.publicDemo) return
@@ -224,7 +225,7 @@ function App() {
             {page === 'order-tracking' && <OrderTracking {...common}/>}
             {['tickets', 'urgent', 'responses', 'intelligence'].includes(page) && <Queue key={page}
               mode={page as 'tickets' | 'urgent' | 'responses' | 'intelligence'} {...common} openTicket={setTicket}/>}
-            {page === 'analytics' && <Analytics {...common} filters={filters} setFilters={setFilters}
+            {page === 'analytics' && <Analytics key={revision} {...common} filters={filters} setFilters={setFilters}
               onImport={role === 'admin' && !common.publicDemo ? () => navigate('imports') : undefined}/>}
             {page === 'assistant' && <Assistant key={revision} role={role} publicDemo={common.publicDemo}/>}
             {page === 'delivery-risk' && <DeliveryRisk {...common}/>}
@@ -260,4 +261,7 @@ function Welcome({ enter, navigate }: { enter: (role: Role) => void; navigate: (
   </div>
 }
 
-createRoot(document.getElementById('root')!).render(<App/>)
+createRoot(document.getElementById('root')!).render(
+  <WorkspaceEntry>{(publicDemo, account, signOut) =>
+    <App publicDemo={publicDemo} accountEmail={account?.email} signOut={signOut}/>}</WorkspaceEntry>
+)

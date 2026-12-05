@@ -1,10 +1,11 @@
 from pathlib import Path
 
 import httpx
-from sqlalchemy import text
+from sqlalchemy import func, select
 
 from backend import assistant, main
-from test_workflows import ADMIN, client, extract, upload
+from backend.db import Order
+from test_workflows import ADMIN, batch, client, extract, upload
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -22,10 +23,8 @@ def test_gold_style_publish_support_and_exact_order_counts(client):
     assert extract(client, feedback, kind="joined").status_code == 200
     result = ask(client, "How many orders were delivered late?")
     with main.Session() as db:
-        expected = db.execute(text("""
-            SELECT count(*) FROM orders
-            WHERE json_extract(data, '$.outcome_known') = '1' AND json_extract(data, '$.was_late') = '1'
-        """)).scalar_one()
+        expected = db.scalar(select(func.count()).select_from(Order).where(
+            Order.data["outcome_known"].as_string() == "1", Order.data["was_late"].as_string() == "1"))
     assert result["metrics"][0] == {"label": "Late orders", "value": expected}
     assert result["metrics"][1]["value"] == 2
     assert "extract.csv" in result["sources"]
@@ -54,16 +53,19 @@ def test_index_failure_rolls_back_data_and_index_then_retry_works(client, monkey
         raise RuntimeError("simulated index failure")
 
     monkeypatch.setattr(main, "publish_index", fail_after_write)
-    data = "feedback_id,text,complaint\nNEW,Damaged order,yes\n"
-    failure = extract(client, data)
+    files = [("orders.csv", "order_id,carrier\nNEW-ORDER,Parcel\n", "orders"),
+             ("incoming.csv", "feedback_id,order_id,text,complaint\nNEW,NEW-ORDER,Damaged order,yes\n", "feedback")]
+    failure = batch(client, files)
     assert failure.status_code == 503 and "No changes were published" in failure.text
     assert ask(client, "Show complaints about damaged items") == before
     assert client.get("/api/tickets/NEW").status_code == 404
+    assert client.get("/api/order-tracking", params={"order_id": "NEW-ORDER"}).status_code == 404
+    assert len(client.get("/api/imports").json()) == 1
     monkeypatch.setattr(main, "publish_index", original)
-    assert extract(client, data).status_code == 200
+    assert batch(client, files).status_code == 200
     updated = ask(client, "Show complaints about damaged items")
     assert {row["feedback_id"] for row in updated["evidence"]} == {"OLD", "NEW"}
-    new_source = next(row["id"] for row in client.get("/api/imports").json() if row["filename"] == "extract.csv")
+    new_source = next(row["id"] for row in client.get("/api/imports").json() if row["filename"] == "incoming.csv")
     assert client.delete(f"/api/datasets/{new_source}?confirmed=true", headers=ADMIN).status_code == 200
     assert {row["feedback_id"] for row in ask(client, "Show complaints about damaged items")["evidence"]} == {"OLD"}
 
@@ -97,17 +99,6 @@ def test_model_receives_only_fixed_themes_and_falls_back(client, monkeypatch):
     assert result["method"] == "Published data and local retrieval"
     assert "unavailable" in result["model_status"]
     assert client.get("/api/overview").status_code == 200
-
-
-def test_remote_role_header_cannot_publish_or_read_private_data(client, monkeypatch):
-    monkeypatch.setenv("RENDER", "true")
-    monkeypatch.delenv("NOVACART_ADMIN_TOKEN", raising=False)
-    assert upload(client).status_code == 403
-    assert client.get("/api/tickets", headers=ADMIN).status_code == 403
-    assert client.post("/api/assistant", json={"question": "top complaints"}).status_code == 403
-    monkeypatch.setenv("NOVACART_ADMIN_TOKEN", "test-workspace-token")
-    assert upload(client).status_code == 403
-    assert upload(client, headers={"Authorization": "Bearer test-workspace-token"}).status_code == 200
 
 
 def test_unsupported_calculation_is_not_substituted_with_overall_count(client):

@@ -1,6 +1,6 @@
 import { lazy, Suspense, useState, type MouseEvent, type ReactNode } from 'react'
 import { ArrowDownToLine, CircleAlert, Database, Inbox } from 'lucide-react'
-import { formatDate, statuses, urgencies, workspaceAuthorization } from './api'
+import { formatDate, statuses, urgencies, workspaceAuthorization, workspaceFetch } from './api'
 import type { Activity, Filters, Point } from './api'
 
 const ChartPlot = lazy(() => import('./ChartPlot'))
@@ -75,7 +75,7 @@ export function Download({ href, children }: { href: string; children: ReactNode
     if (!authorization) return
     event.preventDefault(); setError('')
     try {
-      const response = await fetch('/api' + href, { headers: { Authorization: authorization } })
+      const response = await workspaceFetch(href)
       if (!response.ok) throw new Error('Download failed. Check access and retry.')
       const url = URL.createObjectURL(await response.blob())
       const link = document.createElement('a')

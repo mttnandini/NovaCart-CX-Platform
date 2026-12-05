@@ -219,8 +219,6 @@ def shipment_timeline(order):
 
 
 def tracking_detail(db, ident):
-    # Pin a single published snapshot even when an import commits during the lookup.
-    db.connection().exec_driver_sql("BEGIN")
     row = db.get(Order, ident)
     if row is None:
         return None

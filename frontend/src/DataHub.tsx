@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import { Database, Upload } from 'lucide-react'
-import { api, formatDate, setWorkspaceToken, useApi } from './api'
+import { api, formatDate, useApi } from './api'
 import type { Dataset, ExtractComparison, Role } from './api'
 import { DataTable, ErrorMessage, Panel, Resource } from './components'
 import { Comparison } from './SprintViews'
@@ -126,11 +126,6 @@ export function DataHub({ role, revision, refresh, onImported, publicDemo, onTes
           {stagedFile && entries.some(entry => entry.file === stagedFile) && <div className="notice">
             {stagedFile.name} is ready for review. Validate the file, then confirm the import to publish it to the shared workspace.
           </div>}
-          <details><summary>Administrator access</summary>
-            <label className="inline-field">Workspace token, if configured<input type="password" autoComplete="off"
-              onChange={e => setWorkspaceToken(e.target.value)} /></label>
-            <p className="muted">The token stays in memory until this browser page reloads.</p>
-          </details>
           <input ref={input} hidden type="file" accept=".csv,text/csv" multiple={!replacement} aria-label="CSV files"
             onChange={e => { if (e.currentTarget.files) add(e.currentTarget.files); e.currentTarget.value = '' }}/>
           <div className="data-notice" onDragOver={e => e.preventDefault()} onDrop={e => {

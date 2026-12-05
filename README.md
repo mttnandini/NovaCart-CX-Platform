@@ -20,13 +20,15 @@ All settings are optional for local development. Copy `.env.example` to `.env` o
 
 | Variable | Default and purpose |
 | --- | --- |
-| `NOVACART_DATABASE_URL` | `sqlite:///./novacart.sqlite3`. Local workspace database. Public demo mode uses its own temporary database. |
+| `NOVACART_DATABASE_URL` | Defaults to `sqlite:///./novacart.sqlite3`. Set a PostgreSQL URL for a persistent hosted workspace. Public demo mode uses its own temporary SQLite database. |
 | `NOVACART_MODEL_PATH` | Unset. Path to the optional trusted complaint classifier artifact. |
 | `NOVACART_DELIVERY_MODEL_DIR` | `models/delivery-risk/`. Trusted local directory for versioned dispatch models. |
 | `NOVACART_PUBLIC_DEMO` | Off for local development. Set to `1` for a read-only public demo using synthetic data. Both local model artifacts are disabled in this mode. |
 | `NOVACART_CSV_TEST_MODELS` | Off by default. Set to `1` to permit trusted server-side artifacts for isolated CSV inference in public demo mode. Regular demo views continue to use their existing model restrictions. |
 | `NOVACART_SQUAD_B_CSV_MODEL` | Enabled in the demo Docker image. Uses verified Squad B dispatch coefficients for temporary CSV analysis. Shared Delivery Risk and complaint classification continue to use their own configurations. |
-| `NOVACART_ADMIN_TOKEN` | Unset by default. Server-side bearer token for an authorized private remote workspace. A local loopback workspace can use the Admin role when a token is unset. Public mode blocks writes even with a valid token. |
+| `NOVACART_SUPABASE_URL` | HTTPS project URL for Supabase Auth in the private workspace. |
+| `NOVACART_SUPABASE_PUBLISHABLE_KEY` | Supabase publishable API key (`sb_publishable_…`) for sign-in and account verification. |
+| `NOVACART_PUBLISHER_IDS` | Comma-separated Supabase Auth user UUIDs. Only these accounts can open the private workspace and publish CSVs. |
 | `NOVACART_AI_ASSISTANT_ENABLED` | Off by default. Enables optional OpenAI synthesis. Exact counts and local feedback retrieval remain available without it. |
 | `NOVACART_LLM_MODEL` and `OPENAI_API_KEY` | Required for optional OpenAI synthesis. Set them on the backend. Use a model that supports the Responses API and JSON output. |
 | `NOVACART_STATIC_DIR` | Unset for Vite development. Set to `frontend/dist` to serve the production frontend from FastAPI. Docker sets this automatically. |
@@ -76,7 +78,25 @@ Use one **Docker Web Service** connected to the private repository’s `main` br
 
 Use a single instance without a persistent disk for Ashwin's demo. On startup it loads synthetic orders and complaints into separate temporary SQLite storage. Visitors can browse the walkthrough, Orders, tickets, analytics, reports, and draft previews. The server permits temporary uploads through **Test Your Data** and blocks changes to the application, including requests with the demo Admin role. The Docker image excludes model artifacts. Feedback testing uses rules if the classifier is unavailable, and delivery risk is unavailable without a trusted server-side dispatch artifact.
 
-For an authenticated internal deployment that needs persistence, use one instance with a paid persistent disk and point `NOVACART_DATABASE_URL` at an absolute path on that disk, for example `sqlite:////app/storage/novacart.sqlite3`. Add real access control before enabling writes on an internet-facing service. [Render persistent disks](https://render.com/docs/disks)
+### Private persistent workspace on Render Free
+
+Use the same Render Free Docker service with a Supabase Free project. In Supabase, choose **Connect → Session pooler** and copy the PostgreSQL URI for port 5432. This pooler supports IPv4 and the session settings NovaCart uses. URL-encode the database password when inserting it in the URI and append `?sslmode=require` (or `&sslmode=require` if the URI already has options). [Supabase connection guide](https://supabase.com/docs/guides/database/connecting-to-postgres)
+
+In **Supabase → Authentication → Users**, provision two separate email/password accounts for Nandini and Mrunal. Copy each account's user UUID. Enable the email provider and disable public sign-ups and anonymous sign-ins for this project. [Supabase password authentication](https://supabase.com/docs/guides/auth/passwords)
+
+Set these server-side Render environment variables when switching the service to the private workspace.
+
+- `NOVACART_DATABASE_URL` is the Supabase Session pooler URI.
+- `NOVACART_PUBLIC_DEMO=0` selects the authenticated workspace. Set `NOVACART_PUBLIC_DEMO=1` to serve the synthetic, read-only demo on this service.
+- `NOVACART_SUPABASE_URL` is the HTTPS project URL.
+- `NOVACART_SUPABASE_PUBLISHABLE_KEY` is the project's publishable key. The browser uses this key and the URL to sign in directly with Supabase Auth.
+- `NOVACART_PUBLISHER_IDS` contains the two user UUIDs, separated by a comma.
+
+In private mode, sign in with a named account, open **Admin workspace → Data Hub**, and select the orders, dispatch, and feedback CSVs together. Choose **Validate all files**, review the previews, and select **Confirm import and view Overview** once. All dashboards and exports require an allowlisted account. The browser keeps the access token in the current tab across reloads. Sign in again when the token expires. The database URL and publisher allowlist stay server-side. The public demo uses its own temporary SQLite database and synthetic records.
+
+On startup, the database role needs permission to create the `novacart` schema and own its tables. Keep that schema out of Supabase's Data API exposed schemas. Startup creates missing tables, applies additive schema upgrades, and builds the search index for a new publication. A fresh project starts empty. To populate it, reimport the source CSVs through Data Hub. Copying existing SQLite ticket activity, labels, and import history would require a separate data migration.
+
+The current workspace measured about 70 MB for NovaCart tables and indexes in a disposable PostgreSQL database, or 79 MB including PostgreSQL system tables. That fits Supabase Free's 500 MB per-project database quota. Imports retain parsed source rows and extract snapshots, so size grows with import history. Original CSV files are temporary uploads and consume no Supabase object storage. [Supabase pricing](https://supabase.com/pricing) · [Database and disk size](https://supabase.com/docs/guides/platform/database-size)
 
 To smoke-test the public configuration locally after building the frontend, use a separate PowerShell terminal:
 
@@ -105,11 +125,11 @@ Local testing can use the existing model paths. To intentionally enable public-d
 ## Publish data and ask NovaCart AI
 
 1. In the editable **Admin workspace**, select the Gold files in **Data Hub**. The app detects order analytics, dispatch data and joined feedback. Review the validation results and confirm the batch once.
-2. NovaCart publishes the structured records and a derived SQLite FTS5 search index in one transaction. If indexing fails, the previous publication stays available and the import can be retried. Identical uploaded files are detected by hash, and stable order and feedback IDs prevent duplicate records. Source replacements and removals update the same index. Open dashboards check for a new publication every 15 seconds, while the importing tab refreshes immediately.
+2. NovaCart publishes the structured records and a derived full-text search index in one transaction. If indexing fails, the previous publication stays available and the import can be retried. Identical uploaded files are detected by hash, and stable order and feedback IDs prevent duplicate records. Source replacements and removals update the same index. Open dashboards check for a new publication every 15 seconds, while the importing tab refreshes immediately.
 3. In **Insights → Ask NovaCart AI**, try “How many orders were delivered late?”, “Which carrier has the most late deliveries?”, or “Show complaints about damaged items.” Answer cards show the calculated scope, publication, record IDs and active sources. Use the date inputs for a specific period. The observed late rate and counts only use recorded delivery outcomes. Unsupported calculations return an explanation.
 4. OpenAI is optional. Set the assistant flag, API key and model in backend environment settings to enable it. NovaCart retrieves feedback locally and sends only fixed topic labels and temporary evidence references to the Responses API with storage disabled. NovaCart keeps the question, raw feedback, customer details and record IDs local. The response is validated against the selected evidence and cannot issue database commands. If OpenAI is unavailable or rate-limited, local calculations and evidence still work. [OpenAI Responses API](https://developers.openai.com/api/reference/resources/responses/methods/create)
 
-For a private remote workspace, configure a strong `NOVACART_ADMIN_TOKEN` server-side and use **Administrator access** in Data Hub. The browser keeps the token in memory for the current page session. Internet-facing private customer systems require individual accounts and production-grade authorization. Render's public demo mode uses only the seeded synthetic dataset and blocks persistent imports. Temporary Test Your Data outputs are never indexed. Render Free storage is ephemeral and is unsuitable for durable private imports.
+Render's public demo mode uses only the seeded synthetic dataset and blocks persistent imports. Temporary Test Your Data outputs are never indexed.
 
 ## Standup walkthrough
 
@@ -174,17 +194,19 @@ Order alerts are internal. The 10% alert cutoff is provisional and can be change
 
 ## Persistence and limits
 
-SQLite persists to `novacart.sqlite3` by default. Startup creates the source-tracking tables and adds a backward-compatible active flag to existing feedback. Existing rows remain active. Copy `.env.example` to `.env` to override the database URL. PostgreSQL adoption requires a driver and migration and concurrency testing.
+SQLite persists to `novacart.sqlite3` by default. Startup creates the source-tracking tables and adds a backward-compatible active flag to existing feedback. Existing rows remain active. Copy `.env.example` to `.env` to override the database URL.
 
-Role selection is a local demo convenience. Remote editable workspaces require a server-configured token. Response approvals and simulations are recorded locally, and ticket status is updated separately through ticket operations. Use filters for specific dates, regions, categories, carriers, priorities or statuses.
+Role selection switches views. Hosted private workspace permissions come from the signed-in Supabase account. Response approvals and simulations are recorded in the workspace database, and ticket status is updated separately through ticket operations. Use filters for specific dates, regions, categories, carriers, priorities or statuses.
 
 ## Verification
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\python.exe -m pytest tests -q
 npm.cmd --prefix frontend run build
 ```
 
 If the Windows sandbox blocks Vite's default config bundler from traversing parent directories, run `npm.cmd --prefix frontend run build -- --configLoader runner`.
 
 Backend tests use isolated fixtures to cover batch detection, import atomicity, deduplication, lifecycle safety, reporting, and the existing support workflows. Fixtures never populate the workspace database. Reports use vector charts with up to eight labels per comparison and show up to ten unresolved high-priority tickets. For specific date or location questions, use the Analytics filters before asking.
+
+Run `python -m pytest tests` for SQLite coverage. To include PostgreSQL, set `NOVACART_TEST_POSTGRES_URL` to a local test server URL with a role that can create databases. The suite creates and drops isolated test databases on that server.

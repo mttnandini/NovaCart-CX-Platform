@@ -8,6 +8,7 @@ from typing import Literal
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+import httpx
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -15,11 +16,11 @@ from pydantic import BaseModel, Field
 from sklearn.metrics import confusion_matrix, precision_recall_fscore_support
 from sqlalchemy.exc import IntegrityError
 
-from .access import local_request, require_admin as admin, require_assistant_access, valid_token
+from .access import auth_config, auth_required, local_request, require_admin as admin, verified_publisher
 from .assistant import answer_question
 from .csv_testing import PATH as CSV_TEST_PATH, router as csv_test_router
 from .db import (PUBLIC_DEMO, Activity, DeliverySettings, Feedback, Label, Order, OrderTracking, Session, UrgencyLabel,
-                 WarehouseCutoff, engine, initialize_schema, text_digest)
+                 WarehouseCutoff, begin_read_snapshot, engine, initialize_schema, text_digest)
 from .datasets import commit_dataset, dataset_detail, dataset_for, delete_dataset, extract_plan, inventory, lock_sources, source_rows
 from .delivery import delivery_summary, filter_orders, ingest_predictions, prediction_summary, ticket_risk
 from .delivery_model import DEFAULT_THRESHOLD
@@ -43,6 +44,10 @@ LIMITATIONS = [
 @asynccontextmanager
 async def lifespan(app):
     try:
+        if os.getenv("RENDER") and not PUBLIC_DEMO and not os.getenv("NOVACART_DATABASE_URL"):
+            raise RuntimeError("Set NOVACART_DATABASE_URL for the hosted workspace.")
+        if not PUBLIC_DEMO and auth_required():
+            auth_config()
         initialize_schema(engine)
         with Session() as db:
             if PUBLIC_DEMO:
@@ -52,7 +57,9 @@ async def lifespan(app):
             if publication(db) is None:
                 publish_index(db, uuid4().hex)
             db.commit()
-        yield
+        async with httpx.AsyncClient(timeout=5.0) as auth_client:
+            app.state.auth_client = auth_client
+            yield
     finally:
         if PUBLIC_DEMO:
             engine.dispose()
@@ -73,11 +80,19 @@ else:
     @app.middleware("http")
     async def restrict_remote_workspace(request: Request, call_next):
         path = request.url.path
-        if (path.startswith("/api/") and path not in {"/api/health", "/api/demo"}
-                and not (local_request(request) or valid_token(request))):
-            return JSONResponse({"detail": "Remote workspace access requires an authorized token."}, status_code=403,
-                                headers={"Cache-Control": "no-store"})
-        return await call_next(request)
+        if not path.startswith("/api/"):
+            return await call_next(request)
+        if path not in {"/api/health", "/api/demo", "/api/auth/config"} and not local_request(request):
+            try:
+                request.state.publisher = await verified_publisher(request)
+            except HTTPException as exc:
+                headers = {"Cache-Control": "no-store"}
+                if exc.status_code in {401, 403}:
+                    headers["WWW-Authenticate"] = "Bearer"
+                return JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers=headers)
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
 
 @app.get("/api/demo")
@@ -85,8 +100,28 @@ def demo_status():
     return {"public_demo": PUBLIC_DEMO}
 
 
-def session():
+@app.get("/api/auth/config")
+def sign_in_config(request: Request):
+    if PUBLIC_DEMO:
+        return {"mode": "demo"}
+    if local_request(request):
+        return {"mode": "local"}
+    config = auth_config()
+    return {"mode": "private", "url": config.url, "publishable_key": config.publishable_key}
+
+
+@app.get("/api/auth/me")
+def signed_in_account(request: Request):
+    account = getattr(request.state, "publisher", None)
+    if account is None:
+        raise HTTPException(401, "Sign in to the private workspace.")
+    return account
+
+
+def session(request: Request):
     with Session() as db:
+        if request.method == "GET":
+            begin_read_snapshot(db)
         yield db
 
 
@@ -119,8 +154,8 @@ def select(db, request):
     return list(filter_rows(rows(db, True), request.query_params))
 
 
-async def upload(file):
-    raw = await file.read(LIMIT + 1)
+def upload(file):
+    raw = file.file.read(LIMIT + 1)
     if len(raw) > LIMIT:
         raise HTTPException(413, "CSV files must be 10 MiB or smaller.")
     return raw
@@ -132,14 +167,15 @@ def health():
 
 
 @app.post("/api/imports/{mode}", dependencies=[Depends(admin)])
-async def import_csv(mode: Literal["preview", "confirm"], file: UploadFile = File(...),
+def import_csv(mode: Literal["preview", "confirm"], file: UploadFile = File(...),
                      kind: str = Form(...), mapping: str = Form("{}"), db=Depends(session)):
     try:
         override = json.loads(mapping)
     except ValueError as exc:
         raise HTTPException(422, "Invalid column mapping JSON.") from exc
-    raw = await upload(file)
+    raw = upload(file)
     if mode == "preview":
+        begin_read_snapshot(db)
         _, preview, _ = prepare(db, raw, kind, override)
         return preview
     try:
@@ -171,7 +207,7 @@ class BatchInput(BaseModel):
 
 
 @app.post("/api/datasets/batch/{mode}", dependencies=[Depends(admin)])
-async def dataset_batch(mode: Literal["preview", "confirm"], files: list[UploadFile] = File(...),
+def dataset_batch(mode: Literal["preview", "confirm"], files: list[UploadFile] = File(...),
                         manifest: str = Form(...), db=Depends(session)):
     try:
         batch = BatchInput.model_validate_json(manifest)
@@ -184,6 +220,7 @@ async def dataset_batch(mode: Literal["preview", "confirm"], files: list[UploadF
     if batch.replace and any(item.mode in {"append", "update"} for item in batch.items):
         raise HTTPException(422, "Use Replace for the selected source or cancel replacement.")
     if mode == "preview":
+        begin_read_snapshot(db)
         allowed = set()
         if batch.replace:
             dataset_for(db, batch.replace)
@@ -192,7 +229,7 @@ async def dataset_batch(mode: Literal["preview", "confirm"], files: list[UploadF
         seen = set()
         for file, item in zip(files, batch.items):
             try:
-                raw = await upload(file)
+                raw = upload(file)
                 if item.mode:
                     key, preview, _, _ = extract_plan(db, raw, item.kind, item.mapping, item.mode, batch.replace)
                 else:
@@ -213,7 +250,7 @@ async def dataset_batch(mode: Literal["preview", "confirm"], files: list[UploadF
         lock_sources(db)
         for file, item in zip(files, batch.items):
             try:
-                counts.append(commit_dataset(db, await upload(file), file.filename or "upload.csv",
+                counts.append(commit_dataset(db, upload(file), file.filename or "upload.csv",
                                              item.kind, item.mapping, batch.replace, overlap_feedback=True,
                                              mode=item.mode, source_date=item.source_date.isoformat() if item.source_date else None,
                                              batch_id=batch_id))
@@ -310,8 +347,8 @@ def delivery_risk(threshold: float = Query(DEFAULT_THRESHOLD, ge=0, le=1),
 
 
 @app.post("/api/delivery-risk", dependencies=[Depends(admin)])
-async def upload_risk(file: UploadFile = File(...), db=Depends(session)):
-    raw = await upload(file)
+def upload_risk(file: UploadFile = File(...), db=Depends(session)):
+    raw = upload(file)
     lock_sources(db)
     count = ingest_predictions(db, raw)
     db.commit()
@@ -505,7 +542,7 @@ class AssistantQuestion(Question):
     region: str | None = Field(None, max_length=120)
 
 
-@app.post("/api/assistant", dependencies=[Depends(require_assistant_access)])
+@app.post("/api/assistant")
 def ask_assistant(body: AssistantQuestion, response: Response, db=Depends(session)):
     if not body.question.strip():
         raise HTTPException(422, "Enter a question about the published dataset.")
@@ -574,8 +611,8 @@ def labels_template(limit: int = Query(250, ge=1, le=5000), db=Depends(session))
 
 
 @app.post("/api/evaluation/labels", dependencies=[Depends(admin)])
-async def import_labels(file: UploadFile = File(...), db=Depends(session)):
-    frame = read_csv(await upload(file))
+def import_labels(file: UploadFile = File(...), db=Depends(session)):
+    frame = read_csv(upload(file))
     if not {"ticket_id", "human_verified"}.issubset(frame.columns) or not {"human_category", "human_urgency"}.intersection(frame.columns):
         raise HTTPException(422, "Use the human review template and complete its verification fields.")
     lock_sources(db)

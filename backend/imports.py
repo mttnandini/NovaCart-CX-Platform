@@ -52,6 +52,8 @@ def read_csv(raw):
             body = raw.decode("utf-8-sig")
         except UnicodeDecodeError:
             body = raw.decode("cp1252")
+        if "\x00" in body:
+            raise ValueError("CSV contains a NUL character")
         frame = pd.read_csv(io.StringIO(body), sep=None, engine="python", dtype=str, keep_default_na=False)
         if len(frame.columns) == 1 or len(str(frame.columns[0])) <= 1:
             comma = pd.read_csv(io.StringIO(body), dtype=str, keep_default_na=False)

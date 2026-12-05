@@ -15,6 +15,9 @@ def test_public_demo_isolated_and_read_only(tmp_path):
         "NOVACART_PUBLIC_DEMO": "1",
         "NOVACART_SQUAD_B_CSV_MODEL": "1",
         "NOVACART_DATABASE_URL": f"sqlite:///{private_database.as_posix()}",
+        "NOVACART_SUPABASE_URL": "https://example.supabase.co",
+        "NOVACART_SUPABASE_PUBLISHABLE_KEY": "sb_publishable_test",
+        "NOVACART_PUBLISHER_IDS": "00000000-0000-0000-0000-000000000001",
         "NOVACART_STATIC_DIR": str(static),
     }
     subprocess.run([sys.executable, "-c", r"""
@@ -25,6 +28,7 @@ admin = {"x-workspace-role": "admin"}
 with TestClient(app) as client:
     assert "Public demo shell" in client.get("/").text
     assert client.get("/api/demo").json() == {"public_demo": True}
+    assert client.get("/api/auth/config").json() == {"mode": "demo"}
     assert client.get("/api/health").json() == {"status": "ok"}
     assert client.get("/api/overview").json()["feedback"] == 4
     tracking = client.get("/api/order-tracking", params={"order_id": "DEMO-101"})
@@ -60,6 +64,7 @@ with TestClient(app) as client:
     assert all(order["order_id"] != "DEMO-TEST" for order in client.get("/api/orders").json()["items"])
     assert client.post("/api/imports/confirm", headers=admin).status_code == 403
     assert client.post("/api/datasets/batch/confirm", headers=admin).status_code == 403
+    assert client.post("/api/datasets/batch/confirm", headers={"Authorization": "Bearer publisher-token"}).status_code == 403
     assert client.delete("/api/datasets/demo?confirmed=true", headers=admin).status_code == 403
     assert client.post("/api/delivery-risk", headers=admin).status_code == 403
     assert client.post("/api/evaluation/labels", headers=admin).status_code == 403
