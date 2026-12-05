@@ -7,8 +7,8 @@ from datetime import datetime, timezone
 from hashlib import sha256
 from zoneinfo import ZoneInfo
 
-from .db import DeliverySettings, Order, OrderTracking, WarehouseCutoff
-from .delivery import actual_outcome, model_predictions
+from .db import Dataset, DeliveryPrediction, DeliverySettings, Extract, Feedback, Import, Order, OrderTracking, SourceRow, WarehouseCutoff
+from .delivery import actual_outcome, model_predictions, risk_details, supplied_prediction
 from .delivery_model import DEFAULT_THRESHOLD, configured_delivery_model
 from .imports import TRUE
 
@@ -195,6 +195,73 @@ def dashboard(db, filters, page, size):
             "order_stage": {"status": "Not available", "reason": ORDER_ESTIMATE_REASON},
             "warehouse_cutoffs": [{"warehouse_id": row.warehouse_id, "cutoff": row.cutoff, "timezone": row.timezone}
                                   for row in sorted(warehouse_configs.values(), key=lambda row: row.warehouse_id)]}
+
+
+def shipment_timeline(order):
+    milestones = (("order", "Order placed"), ("dispatch", "Dispatched"), ("delivered", "Delivered"))
+    events = []
+    for sequence, (field, label) in enumerate(milestones):
+        day = order.get(field + "_date")
+        stamp = order.get(field + "_timestamp")
+        if day:
+            events.append((day, datetime.fromisoformat(stamp) if stamp else None, sequence,
+                           {"event": label, "date": day, "timestamp": stamp}))
+    # Compare instants if every milestone has an offset. Otherwise, use recorded calendar
+    # dates and prefer the natural milestone sequence when any time on that date is missing.
+    if all(stamp and stamp.utcoffset() is not None for _, stamp, _, _ in events):
+        events.sort(key=lambda item: (item[1], item[2]))
+    else:
+        local_time_days = {day for day, _, _, _ in events
+                           if all(stamp is not None and stamp.tzinfo is None
+                                  for other_day, stamp, _, _ in events if other_day == day)}
+        events.sort(key=lambda item: (item[0], item[1].time().isoformat() if item[0] in local_time_days else "", item[2]))
+    return [item[3] for item in events]
+
+
+def tracking_detail(db, ident):
+    # Pin a single published snapshot even when an import commits during the lookup.
+    db.connection().exec_driver_sql("BEGIN")
+    row = db.get(Order, ident)
+    if row is None:
+        return None
+    now = datetime.now(timezone.utc)
+    order = row.data
+    tracking = db.get(OrderTracking, row.id)
+    forecast = current_forecast(order, tracking)
+    supplied = db.get(DeliveryPrediction, row.id)
+    if supplied:
+        forecast = supplied_prediction(supplied)
+    elif forecast is None:
+        artifact = configured_delivery_model()
+        forecast = model_predictions(artifact, {row.id: order}, "historical").get(row.id)
+        if forecast:
+            forecast["predicted_at"] = artifact["trained_at"]
+    threshold = threshold_for(db)
+    item = order_row(row.id, order, tracking, forecast, threshold, None, now)
+    risk = risk_details(row.id, order, forecast, threshold) if forecast else None
+    sources = db.query(Import.filename, Import.created, Extract.source_date).select_from(SourceRow).join(
+        Dataset, Dataset.id == SourceRow.dataset_id
+    ).join(Import, Import.id == Dataset.id).outerjoin(Extract, Extract.id == Dataset.id).filter(
+        SourceRow.entity == "order", SourceRow.record_id == row.id, Dataset.status == "Active"
+    ).order_by(Dataset.sequence.desc()).all()
+    timeline = shipment_timeline(order)
+    dated_sources = [source.source_date for source in sources if source.source_date]
+    latest_date = max(dated_sources, default=None)
+    basis = "Declared source date" if latest_date else None
+    if latest_date is None and timeline:
+        latest_date = max(event["date"] for event in timeline)
+        basis = "Latest recorded shipment milestone"
+    count = db.query(Feedback.id).filter(Feedback.active.is_(True), Feedback.complaint.is_(True),
+                                         Feedback.data["order_id"].as_string() == row.id).count()
+    return {
+        **{key: item[key] for key in ("order_id", "order_date", "dispatch_date", "promised_date", "region",
+                                     "status", "status_reason", "actual_outcome", "simulated")},
+        "recorded_status": order.get("order_status"), "carrier": risk["carrier"] if risk else item["carrier"],
+        "delivered_date": order.get("delivered_date"), "timeline": timeline, "risk": risk,
+        "complaint_count": count, "recommended_action": (risk or {}).get("investigation") or item["recommended_action"],
+        "from_csv": True if sources else None, "sources": [dict(source._mapping) for source in sources],
+        "latest_source_date": latest_date, "latest_source_date_basis": basis, "refreshed_at": now.isoformat(),
+    }
 
 
 def draft_for_order(ident, order, state, now):

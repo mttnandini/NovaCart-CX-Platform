@@ -15,6 +15,8 @@ from pydantic import BaseModel, Field
 from sklearn.metrics import confusion_matrix, precision_recall_fscore_support
 from sqlalchemy.exc import IntegrityError
 
+from .access import local_request, require_admin as admin, require_assistant_access, valid_token
+from .assistant import answer_question
 from .csv_testing import PATH as CSV_TEST_PATH, router as csv_test_router
 from .db import (PUBLIC_DEMO, Activity, DeliverySettings, Feedback, Label, Order, OrderTracking, Session, UrgencyLabel,
                  WarehouseCutoff, engine, initialize_schema, text_digest)
@@ -24,9 +26,10 @@ from .delivery_model import DEFAULT_THRESHOLD
 from .imports import prepare, read_csv
 from .intelligence import analyze, configured_model
 from .operations import activity, analytics, ask, csv_response, filter_rows, order_index, outcome_patterns, repeat_context, ticket_for, view
-from .order_delivery import dashboard as orders_dashboard, draft_for_order, sync_orders
+from .order_delivery import dashboard as orders_dashboard, draft_for_order, sync_orders, tracking_detail
 from .pdf_reports import make_report
 from .public_demo import seed_demo
+from .search_index import initialize_index, publication, publish_index
 
 LIMIT = 10 * 1024 * 1024
 LIMITATIONS = [
@@ -41,9 +44,14 @@ LIMITATIONS = [
 async def lifespan(app):
     try:
         initialize_schema(engine)
-        if PUBLIC_DEMO:
-            with Session() as db:
+        with Session() as db:
+            if PUBLIC_DEMO:
                 seed_demo(db)
+            lock_sources(db)
+            initialize_index(db)
+            if publication(db) is None:
+                publish_index(db, uuid4().hex)
+            db.commit()
         yield
     finally:
         if PUBLIC_DEMO:
@@ -56,9 +64,19 @@ app.include_router(csv_test_router)
 if PUBLIC_DEMO:
     @app.middleware("http")
     async def restrict_public_demo(request: Request, call_next):
-        read_post = request.method == "POST" and request.url.path in {"/api/ask", "/api/responses/draft", CSV_TEST_PATH}
+        read_post = request.method == "POST" and request.url.path in {
+            "/api/ask", "/api/assistant", "/api/responses/draft", CSV_TEST_PATH}
         if request.method not in {"GET", "HEAD", "OPTIONS"} and not read_post:
             return JSONResponse({"detail": "The public demo is read-only and uses synthetic data."}, status_code=403)
+        return await call_next(request)
+else:
+    @app.middleware("http")
+    async def restrict_remote_workspace(request: Request, call_next):
+        path = request.url.path
+        if (path.startswith("/api/") and path not in {"/api/health", "/api/demo"}
+                and not (local_request(request) or valid_token(request))):
+            return JSONResponse({"detail": "Remote workspace access requires an authorized token."}, status_code=403,
+                                headers={"Cache-Control": "no-store"})
         return await call_next(request)
 
 
@@ -72,9 +90,21 @@ def session():
         yield db
 
 
-def admin(request: Request):
-    if request.headers.get("x-workspace-role") != "admin":
-        raise HTTPException(403, "Switch to the admin workspace to perform this action.")
+@app.get("/api/publication")
+def data_publication(response: Response, db=Depends(session)):
+    response.headers["Cache-Control"] = "no-store"
+    active_feedback = db.query(Feedback.id).filter(Feedback.active.is_(True))
+    return {"version": publication(db), "orders": db.query(Order.id).count(),
+            "feedback": active_feedback.count(),
+            "complaints": active_feedback.filter(Feedback.complaint.is_(True)).count()}
+
+
+def index_publication(db, version=None):
+    try:
+        publish_index(db, version or uuid4().hex)
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(503, "Indexing failed. No changes were published. Retry the import.") from exc
 
 
 def rows(db, complaints=False):
@@ -115,6 +145,7 @@ async def import_csv(mode: Literal["preview", "confirm"], file: UploadFile = Fil
     try:
         lock_sources(db)
         count = commit_dataset(db, raw, file.filename or "upload.csv", kind, override)
+        index_publication(db)
         db.commit()
     except IntegrityError as exc:
         raise HTTPException(409, "An overlapping import was committed. Refresh the preview and retry.") from exc
@@ -188,6 +219,7 @@ async def dataset_batch(mode: Literal["preview", "confirm"], files: list[UploadF
                                              batch_id=batch_id))
             except HTTPException as exc:
                 raise HTTPException(exc.status_code, f"{file.filename}: {exc.detail}") from exc
+        index_publication(db, batch_id)
         db.commit()
     except IntegrityError as exc:
         raise HTTPException(409, "The dataset inventory changed. Refresh the preview and retry.") from exc
@@ -204,6 +236,7 @@ def remove_dataset(ident: str, confirmed: bool = False, db=Depends(session)):
     if not confirmed:
         raise HTTPException(422, "Explicitly confirm dataset deletion.")
     delete_dataset(db, ident)
+    index_publication(db)
     db.commit()
     return {"status": "Deleted"}
 
@@ -296,6 +329,15 @@ def orders(page: int = Query(1, ge=1), size: int = Query(25, ge=1, le=100), star
     return orders_dashboard(db, {"start": start.isoformat() if start else None, "end": end.isoformat() if end else None,
                                  "carrier": carrier, "region": region, "status": status, "risk_level": risk_level,
                                  "origin": origin}, page, size)
+
+
+@app.get("/api/order-tracking")
+def order_tracking(response: Response, order_id: str = Query(min_length=1, max_length=200), db=Depends(session)):
+    detail = tracking_detail(db, order_id.strip())
+    if detail is None:
+        raise HTTPException(404, "Order not found in the published workspace.")
+    response.headers["Cache-Control"] = "no-store"
+    return detail
 
 
 class RiskSettings(BaseModel):
@@ -395,6 +437,7 @@ class Selection(BaseModel):
 
 @app.post("/api/intelligence")
 def intelligence(body: Selection, db=Depends(session)):
+    lock_sources(db)
     orders = order_index(db)
     result = []
     for ident in dict.fromkeys(body.ids):
@@ -402,6 +445,7 @@ def intelligence(body: Selection, db=Depends(session)):
         row.intelligence = analyze(row.data)
         db.add(Activity(ticket_id=ident, kind="Intelligence reprocessed", data=row.intelligence))
         result.append(view(row, orders))
+    index_publication(db)
     db.commit()
     return result
 
@@ -452,6 +496,23 @@ def simulate(body: Approval, db=Depends(session)):
 
 class Question(BaseModel):
     question: str = Field(min_length=1, max_length=300)
+
+
+class AssistantQuestion(Question):
+    start: date | None = None
+    end: date | None = None
+    carrier: str | None = Field(None, max_length=120)
+    region: str | None = Field(None, max_length=120)
+
+
+@app.post("/api/assistant", dependencies=[Depends(require_assistant_access)])
+def ask_assistant(body: AssistantQuestion, response: Response, db=Depends(session)):
+    if not body.question.strip():
+        raise HTTPException(422, "Enter a question about the published dataset.")
+    if body.start and body.end and body.start > body.end:
+        raise HTTPException(422, "The start date must be on or before the end date.")
+    response.headers["Cache-Control"] = "no-store"
+    return answer_question(db, body.question, body.model_dump(mode="json", exclude={"question"}))
 
 
 @app.post("/api/ask")

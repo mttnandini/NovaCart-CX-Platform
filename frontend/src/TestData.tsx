@@ -30,9 +30,12 @@ const instructions: Record<Kind, string> = {
   order_analytics: 'Use orders_analysis.csv or a CSV with order_id and outcome_known plus was_late, or promised_date plus delivered_date. Carrier and shipping region are optional.',
 }
 
-export function TestData({ role }: { role: Role }) {
-  const [kind, setKind] = useState<Kind>('feedback')
+const kindLabels = { feedback: 'Customer feedback', dispatch: 'Dispatch orders', order_analytics: 'Historical order analysis' }
+
+export function TestData({ role, publicDemo, onImport }: { role: Role; publicDemo: boolean; onImport: (file?: File) => void }) {
+  const [selection, setSelection] = useState<Kind | 'auto'>('auto')
   const [file, setFile] = useState<File | null>(null)
+  const [analyzedFile, setAnalyzedFile] = useState<File | null>(null)
   const [result, setResult] = useState<Report | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -50,16 +53,22 @@ export function TestData({ role }: { role: Role }) {
     }
     setBusy(true)
     try {
-      const report = await api<Report>('/test-data?kind=' + kind + '&threshold=' + Number(threshold) / 100, role, {
+      const report = await api<Report>('/test-data?kind=' + selection + '&threshold=' + Number(threshold || 10) / 100, role, {
         method: 'POST', headers: { 'Content-Type': 'text/csv' }, body: file,
         signal: AbortSignal.timeout(45_000),
       })
       setResult(report)
-    } catch (err) {
-      setError(err instanceof Error && err.name !== 'TimeoutError' ? err.message : 'The CSV test timed out. Try a smaller file.')
-    } finally {
+      if (!publicDemo) setAnalyzedFile(file)
       if (input.current) input.current.value = ''
-      setFile(null); setBusy(false)
+      setFile(null)
+    } catch (err) {
+      if (err instanceof TypeError) {
+        setError('Could not reach the CSV analysis service. Check your connection or that the local backend is running, then retry.')
+      } else {
+        setError(err instanceof Error && err.name !== 'TimeoutError' ? err.message : 'The CSV test timed out. Try a smaller file.')
+      }
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -72,24 +81,33 @@ export function TestData({ role }: { role: Role }) {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 
+  const kind = result?.kind ?? 'feedback'
   return <>
     <div className="notice">For demonstration purposes only. Upload synthetic or non-sensitive data. Uploaded files are processed temporarily and are not saved.</div>
     <Panel title="Analyze a CSV" detail="Use a UTF-8 CSV up to 5 MB and 15,000 records. Split larger files and keep the header in each part. These results stay on this page. The Admin and Support dashboards use Data Hub imports.">
       <form className="panel-body stack" onSubmit={submit}>
         <div className="form-row">
-          <label>Dataset type<select value={kind} disabled={busy} onChange={e => {
-            setKind(e.target.value as Kind); setResult(null); setError('')
+          <label>Dataset type<select value={selection} disabled={busy} onChange={e => {
+            setSelection(e.target.value as Kind | 'auto'); setResult(null); setError('')
           }}>
+            <option value="auto">Detect from CSV headers</option>
             <option value="feedback">Customer feedback</option><option value="dispatch">Dispatch orders</option>
             <option value="order_analytics">Historical order analysis</option>
           </select></label>
           <label className="grow">CSV file<input ref={input} type="file" accept=".csv,text/csv" disabled={busy}
-            onChange={e => { setFile(e.target.files?.[0] ?? null); setResult(null); setError('') }}/></label>
-          {kind === 'dispatch' && <label>High-risk cutoff (%)<input type="number" min={0} max={100} step="any" required
+            onChange={e => { setFile(e.target.files?.[0] ?? null); setAnalyzedFile(null); setResult(null); setError('') }}/></label>
+          {selection === 'dispatch' && <label>High-risk cutoff (%)<input type="number" min={0} max={100} step="any" required
             value={threshold} disabled={busy} onChange={e => { setThreshold(e.target.value); setResult(null) }}/></label>}
           <button className="button primary" disabled={busy || !file}><FileUp size={16}/>{busy ? 'Analyzing…' : 'Analyze CSV'}</button>
         </div>
-        <p className="muted">{instructions[kind]} {kind === 'dispatch' && 'The default 10% cutoff is provisional.'}</p>
+        <p className="muted">{selection === 'auto' ? 'Upload a feedback, dispatch or historical order CSV. NovaCart will choose the analysis from the headers.' : instructions[selection]}
+          {selection === 'dispatch' && ' The default 10% cutoff is provisional.'}</p>
+        {publicDemo ? <p className="muted">The public demo uses shared synthetic records. This upload stays in Test Your Data.</p> :
+          <div className="button-row"><span>Want this file to feed shared dashboards?</span>
+            <button className="button" type="button" disabled={busy}
+              onClick={() => onImport(file ?? analyzedFile ?? undefined)}>
+              {file || analyzedFile ? 'Review this CSV in Data Hub' : 'Open Data Hub'}
+            </button></div>}
         {busy && <p role="status">Validating and analyzing the file…</p>}
         {error && <ErrorMessage message={error}/>}
       </form>
@@ -97,6 +115,7 @@ export function TestData({ role }: { role: Role }) {
     {result && <>
       <Panel title="Analysis summary" detail={result.model_status}>
         <div className="panel-body stack">
+          <p><strong>{kindLabels[kind]}</strong></p>
           <p role="status">{result.received} received · {result.valid} valid · {result.rejected} rejected · {result.duplicates} duplicates
             {kind !== 'order_analytics' && ' · ' + result.scored + ' model-scored'}</p>
           {kind === 'dispatch' && result.scored > 0 && <p>{result.high_risk} of {result.scored} scored orders meet the {Number((result.threshold * 100).toFixed(2))}% cutoff.</p>}
@@ -106,7 +125,7 @@ export function TestData({ role }: { role: Role }) {
           </div>}
           <div className="button-row">
             <button className="button" disabled={!result.results.length} onClick={() => download(result)}><Download size={16}/>Download results CSV</button>
-            <button className="button subtle" onClick={() => setResult(null)}>Clear results</button>
+            <button className="button subtle" onClick={() => { setResult(null); setAnalyzedFile(null) }}>Clear results</button>
           </div>
         </div>
       </Panel>

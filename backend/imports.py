@@ -141,7 +141,7 @@ def prepare(db, raw, kind, override=None, allowed_feedback=(), overlap_feedback=
                     if pd.isna(parsed):
                         warnings["invalid_dates"][field] += 1
                         continue
-                if field in {"order_date", "delivered_date", "promised_date"} and re.search(r"\d{1,2}:\d{2}", value):
+                if field in {"order_date", "dispatch_date", "delivered_date", "promised_date"} and re.search(r"\d{1,2}:\d{2}", value):
                     data[field.replace("_date", "_timestamp")] = parsed.isoformat()
                 value = parsed.date().isoformat()
             if field == "rating":

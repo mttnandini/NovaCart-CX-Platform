@@ -75,14 +75,42 @@ def csv_lines(raw):
             yield line
 
 
-def parse_csv(raw, kind, deadline):
-    required, optional = SCHEMAS[kind]
-    reader = csv.reader(csv_lines(raw), strict=True)
-    count = 0
+def read_header(reader):
     try:
         headers = [normalized(value.strip()) for value in next(reader, [])]
-        if not headers or not all(headers) or len(headers) > MAX_FIELDS or len(headers) != len(set(headers)):
-            raise HTTPException(422, f"Supply a comma-separated header with unique names and at most {MAX_FIELDS} columns.")
+    except UnicodeDecodeError as exc:
+        raise HTTPException(422, "Use a UTF-8 CSV. Re-save the file as CSV UTF-8 and try again.") from exc
+    except csv.Error as exc:
+        raise HTTPException(422, "Invalid CSV formatting. Check the header quotes and separators.") from exc
+    if not headers or not all(headers) or len(headers) > MAX_FIELDS or len(headers) != len(set(headers)):
+        raise HTTPException(422, f"Supply a comma-separated header with unique names and at most {MAX_FIELDS} columns.")
+    return headers
+
+
+def detect_test_kind(headers):
+    columns = set(headers)
+
+    def has(field):
+        return bool(columns.intersection((normalized(field), *ALIASES.get(field, ()))))
+
+    if has("feedback_id") and has("text"):
+        return "feedback"
+    if has("order_id"):
+        outcomes = (has("outcome_known") and has("was_late")) or (has("promised_date") and has("delivered_date"))
+        dispatch = all(normalized(field) in columns for field in RAW_FEATURES)
+        if dispatch and not (outcomes and has("delivered_date")):
+            return "dispatch"
+        if outcomes:
+            return "order_analytics"
+    raise HTTPException(422, "Couldn't identify a supported dataset from the headers. "
+                        "Feedback needs a feedback ID and message. Orders need an order ID and dispatch features "
+                        "or historical outcomes. For custom column mappings, use Data Hub in the editable workspace.")
+
+
+def parse_csv(reader, headers, kind, deadline):
+    required, optional = SCHEMAS[kind]
+    count = 0
+    try:
         indices = {}
         for field in (*required, *optional):
             if field == "region" and kind == "order_analytics" and "shippingregion" in headers:
@@ -171,7 +199,10 @@ def feedback_rating(row):
 
 
 def analyze_csv(raw, kind, deadline, threshold=DEFAULT_THRESHOLD):
-    rows = parse_csv(raw, kind, deadline)
+    reader = csv.reader(csv_lines(raw), strict=True)
+    headers = read_header(reader)
+    kind = detect_test_kind(headers) if kind == "auto" else kind
+    rows = parse_csv(reader, headers, kind, deadline)
     results, preview, issues = [], [], []
     count = scored = duplicates = high_risk = finding_count = 0
     observed, seen = [], set()
@@ -298,7 +329,7 @@ def build_response(raw, kind, deadline, threshold):
 
 
 @router.post(PATH)
-async def test_data(request: Request, kind: Literal["feedback", "dispatch", "order_analytics"],
+async def test_data(request: Request, kind: Literal["auto", "feedback", "dispatch", "order_analytics"] = "auto",
                     threshold: float = Query(DEFAULT_THRESHOLD, ge=0, le=1)):
     client = request.client.host if request.client else "unknown"
     admit(client)

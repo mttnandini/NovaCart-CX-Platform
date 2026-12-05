@@ -31,7 +31,7 @@ def client(tmp_path, monkeypatch):
     engine = create_engine(f"sqlite:///{tmp_path / 'test.sqlite3'}")
     monkeypatch.setattr(main, "engine", engine)
     monkeypatch.setattr(main, "Session", sessionmaker(engine))
-    with TestClient(main.app) as client:
+    with TestClient(main.app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as client:
         yield client
     engine.dispose()
 

@@ -71,6 +71,9 @@ export function Queue({ mode, role, revision, refresh, openTicket, publicDemo }:
         {mode === 'intelligence' && <label className="check"><input type="checkbox" checked={review} onChange={e => { setReview(e.target.checked); setPage(1) }}/>Needs review</label>}
       </div>}
       <Resource state={tickets}>{data => <>
+        {mode === 'urgent' && data.total === 0 && <div className="panel-body">
+          <p>No unresolved high-priority complaints match this view. Open Tickets to review the full queue.</p>
+        </div>}
         <DataTable headers={[...(selectable ? ['Select'] : []), 'Ticket', 'Category', 'Urgency', 'Status', 'Date',
           ...(mode === 'urgent' ? ['Customer', 'Order', 'Urgency reason', 'Recommended action'] : ['Region', 'Carrier', 'Assignee'])]}
           rows={data.items.map(ticket => [

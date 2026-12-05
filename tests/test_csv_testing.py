@@ -18,6 +18,26 @@ def analyze(client, data, kind="feedback"):
     return client.post("/api/test-data?kind=" + kind, content=data, headers={"Content-Type": "text/csv"})
 
 
+@pytest.mark.parametrize(("filename", "expected"), [
+    ("synthetic_feedback.csv", "feedback"),
+    ("synthetic_dispatch.csv", "dispatch"),
+    ("synthetic_order_analysis.csv", "order_analytics"),
+])
+def test_auto_detects_supported_csv(client, filename, expected):
+    from pathlib import Path
+
+    raw = (Path(__file__).resolve().parents[1] / "examples" / filename).read_bytes()
+    response = analyze(client, raw, "auto")
+    assert response.status_code == 200, response.text
+    assert response.json()["kind"] == expected
+
+
+def test_auto_explains_unrecognized_headers(client):
+    response = analyze(client, "name,amount\nSample,7\n", "auto")
+    assert response.status_code == 422
+    assert "custom column mappings" in response.json()["detail"]
+
+
 def test_feedback_validation_preview_and_download(client, monkeypatch):
     monkeypatch.setattr(csv_testing, "configured_model", lambda **kwargs: (None, "Not configured"))
     monkeypatch.setattr("backend.intelligence.configured_model", lambda **kwargs: (None, "Not configured"))

@@ -1,14 +1,16 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Activity, Bell, ChartNoAxesCombined, CircleGauge, Database, FileBarChart, FileUp, House, Menu, Package, ScanSearch, Send, Ticket, Users } from 'lucide-react'
+import { Activity, Bell, ChartNoAxesCombined, CircleGauge, Database, FileBarChart, FileUp, House, Menu, Package, ScanSearch, Search, Send, Ticket, Users } from 'lucide-react'
 import { Analytics, Customers, Dashboard, Evaluation, Reports } from './DataViews'
 import { DataHub } from './DataHub'
+import { Assistant } from './Assistant'
 import { Orders } from './Orders'
+import { OrderTracking } from './OrderTracking'
 import { DeliveryRisk } from './SprintViews'
 import { TestData } from './TestData'
 import { Queue, TicketDrawer } from './TicketViews'
 import { Walkthrough } from './Walkthrough'
-import { useApi } from './api'
+import { api, useApi } from './api'
 import type { Filters, Role } from './api'
 import './style.css'
 
@@ -21,12 +23,14 @@ const navigation = [
   ] },
   { group: 'Operations', items: [
     { id: 'orders', title: 'Orders', icon: Package, description: 'Track imported orders, delivery risk, and internal alerts.' },
+    { id: 'order-tracking', title: 'Order Tracking', icon: Search, description: 'Tracking from imported data' },
     { id: 'tickets', title: 'Tickets', icon: Ticket, description: 'Search, assign and update complaint tickets.' },
     { id: 'urgent', title: 'Urgent response', icon: Bell, description: 'Review unresolved complaints flagged as high priority.' },
     { id: 'responses', title: 'Response drafts', icon: Send, description: 'Select up to five tickets, edit drafts and simulate approved responses.' },
     { id: 'customers', title: 'Customer 360', icon: Users, description: 'Explore linked orders, feedback and support activity.' },
   ] },
   { group: 'Insights', items: [
+    { id: 'assistant', title: 'Ask NovaCart AI', icon: ScanSearch, description: 'Ask about published orders and customer feedback.' },
     { id: 'analytics', title: 'Analytics', icon: ChartNoAxesCombined, description: 'Explore complaint trends and ask questions about imported records.' },
     { id: 'delivery-risk', title: 'Delivery risk', icon: ScanSearch, description: 'Review dispatch-time risk, held-out evaluation and observed outcomes.' },
     { id: 'intelligence', title: 'Complaint intelligence', icon: ScanSearch, description: 'Review classifications, urgency signals and recommended actions.' },
@@ -38,6 +42,13 @@ const navigation = [
 type Page = typeof navigation[number]['items'][number]['id']
 const entries = navigation.flatMap(group => [...group.items])
 const tourSteps = {
+  'order-tracking': [
+    'Search by order ID to see the latest published status, known shipment milestones, and linked complaints.',
+  ],
+  assistant: [
+    'Ask about observed late deliveries, complaint categories or support priorities.',
+    'Review the calculations, evidence IDs and publication shown with the answer.',
+  ],
   imports: [
     'Switch to Admin in the top bar, then choose feedback, order or dispatch CSVs.',
     'Validate the preview, check matching IDs and metric changes, then confirm Append, Update or Replace.',
@@ -108,11 +119,41 @@ function App() {
   const [ticket, setTicket] = useState('')
   const [filters, setFilters] = useState<Filters>({})
   const [importMessage, setImportMessage] = useState('')
+  const [stagedFile, setStagedFile] = useState<File>()
   const [sidebar, setSidebar] = useState(false)
+  const lastPublication = useRef<string | null>(null)
+  const [coverage, setCoverage] = useState<{ orders: number; feedback: number; complaints: number } | null>(null)
+  useEffect(() => {
+    const controller = new AbortController()
+    let checking = false
+    async function check() {
+      if (document.hidden || checking) return
+      checking = true
+      try {
+        const status = await api<{ version: string | null; orders: number; feedback: number; complaints: number }>(
+          '/publication', role, { signal: controller.signal })
+        if (controller.signal.aborted || !status.version) return
+        if (typeof status.orders === 'number') setCoverage(status)
+        if (lastPublication.current && lastPublication.current !== status.version) setRevision(value => value + 1)
+        lastPublication.current = status.version
+      } catch {
+        // The page's own API requests surface connection failures.
+      } finally { checking = false }
+    }
+    void check()
+    const timer = window.setInterval(() => void check(), 15_000)
+    document.addEventListener('visibilitychange', check)
+    return () => {
+      controller.abort()
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', check)
+    }
+  }, [role])
   const alerts = useApi<{ count: number }>('/alerts', role, revision)
   const demo = useApi<{ public_demo: boolean }>('/demo', role)
   const active = entries.find(entry => entry.id === page)!
   function navigate(next: Page) {
+    if (next !== 'imports') setStagedFile(undefined)
     setPage(next); setSidebar(false); setTicket('')
     window.history.replaceState(null, '', '#' + next)
     window.scrollTo(0, 0)
@@ -159,18 +200,33 @@ function App() {
             <div className="page-heading"><div><h1>{active.title}</h1><p>{active.description}</p></div>
               {page === 'overview' && role === 'admin' && <button className="button" onClick={() => navigate('imports')}><Database size={16}/>Manage data</button>}
             </div>
+            {coverage && page !== 'test-data' && page !== 'imports' && <div className="notice">
+              <span>{coverage.orders || coverage.feedback
+                ? <>Shared workspace · {coverage.orders.toLocaleString()} orders · {coverage.feedback.toLocaleString()} feedback records · {coverage.complaints.toLocaleString()} complaints</>
+                : 'Shared workspace has no published orders or feedback.'}</span>
+              {role === 'admin' && !common.publicDemo && page !== 'overview' &&
+                <button className="button subtle" onClick={() => navigate('imports')}>Data Hub</button>}
+            </div>}
             {page === 'overview' && importMessage && <div className="notice" role="status">{importMessage} Operations and Insights now use this shared data.
               <button className="button subtle" onClick={() => setImportMessage('')}>Dismiss</button></div>}
             {page === 'overview' && <Dashboard {...common} onImport={role === 'admin' && !demo.data?.public_demo ? () => navigate('imports') : undefined}
               views={entries.filter(entry => ['orders', 'tickets', 'urgent', 'responses', 'customers', 'analytics', 'delivery-risk'].includes(entry.id))
                 .map(entry => ({ title: entry.title, open: () => navigate(entry.id) }))}/>}
             {page === 'imports' && <DataHub {...common} onImported={imported} publicDemo={!!demo.data?.public_demo}
-              onTest={() => navigate('test-data')}/>}
-            {page === 'test-data' && <TestData role={role}/>}
+              onTest={() => navigate('test-data')} stagedFile={stagedFile}/>}
+            {page === 'test-data' && <TestData role={role} publicDemo={common.publicDemo} onImport={file => {
+              if (common.publicDemo) return
+              switchRole('admin')
+              setStagedFile(file)
+              navigate('imports')
+            }}/>}
             {page === 'orders' && <Orders {...common}/>}
+            {page === 'order-tracking' && <OrderTracking {...common}/>}
             {['tickets', 'urgent', 'responses', 'intelligence'].includes(page) && <Queue key={page}
               mode={page as 'tickets' | 'urgent' | 'responses' | 'intelligence'} {...common} openTicket={setTicket}/>}
-            {page === 'analytics' && <Analytics {...common} filters={filters} setFilters={setFilters}/>}
+            {page === 'analytics' && <Analytics {...common} filters={filters} setFilters={setFilters}
+              onImport={role === 'admin' && !common.publicDemo ? () => navigate('imports') : undefined}/>}
+            {page === 'assistant' && <Assistant key={revision} role={role} publicDemo={common.publicDemo}/>}
             {page === 'delivery-risk' && <DeliveryRisk {...common}/>}
             {page === 'reports' && <Reports {...common} filters={filters} setFilters={setFilters}/>}
             {page === 'evaluation' && <Evaluation {...common}/>}

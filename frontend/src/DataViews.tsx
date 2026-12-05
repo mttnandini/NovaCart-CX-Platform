@@ -65,8 +65,11 @@ function Breakdown({ values }: { values: Point[] }) {
   </div>)}</div>
 }
 
-export function Analytics({ role, revision, filters, setFilters }: Filtered) {
-  const overview = useApi<Overview>('/overview?' + query(filters), role, revision)
+export function Analytics({ role, revision, filters, setFilters, onImport }: Filtered & { onImport?: () => void }) {
+  const filterQuery = query(filters)
+  const overview = useApi<Overview>('/overview' + (filterQuery ? '?' + filterQuery : ''), role, revision)
+  const unfiltered = useApi<Overview>(filterQuery ? '/overview' : null, role, revision)
+  const workspace = filterQuery ? unfiltered.data : overview.data
   const [question, setQuestion] = useState('')
   const [answer, setAnswer] = useState<{ answer: string; values: Point[]; dimension: string } | null>(null)
   const [error, setError] = useState('')
@@ -76,6 +79,15 @@ export function Analytics({ role, revision, filters, setFilters }: Filtered) {
     try { setAnswer(await api('/ask?' + query(filters), role, json({ question }))) }
     catch (err) { setError((err as Error).message) }
     finally { setBusy(false) }
+  }
+  if (workspace && !workspace.orders && !workspace.feedback) {
+    return <Panel title="No data has been published"
+      detail="Analytics, Orders, and Support all use the same Data Hub imports. A CSV analyzed in Test Your Data remains temporary until an admin confirms an import.">
+      <div className="panel-body stack">
+        <p>For orders and tickets in a single import, choose a feedback-with-orders CSV. Add order analytics for delivery outcomes and dispatch data for risk scoring when a model is configured.</p>
+        {onImport && <div><button className="button primary" onClick={onImport}>Open Data Hub</button></div>}
+      </div>
+    </Panel>
   }
   return <>
     <FilterBar values={filters} set={value => { setAnswer(null); setFilters(value) }} options={overview.data?.options}/>

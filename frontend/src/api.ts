@@ -43,16 +43,33 @@ export const json = (body: unknown, method = 'POST'): RequestInit => ({
   method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
 })
 
+let workspaceToken = ''
+export function setWorkspaceToken(value: string) {
+  workspaceToken = value.trim()
+}
+
+export function workspaceAuthorization() {
+  return workspaceToken ? 'Bearer ' + workspaceToken : ''
+}
+
+export class ApiError extends Error {
+  constructor(message: string, public readonly status: number) {
+    super(message)
+  }
+}
+
 export async function api<T>(url: string, role: Role, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers)
   headers.set('x-workspace-role', role)
+  const authorization = workspaceAuthorization()
+  if (authorization) headers.set('Authorization', authorization)
   const response = await fetch('/api' + url, { ...options, headers })
   const result = await response.json().catch(() => null)
   if (!response.ok || result === null) {
     const detail = result?.detail
-    throw new Error(typeof detail === 'string' ? detail : Array.isArray(detail)
+    throw new ApiError(typeof detail === 'string' ? detail : Array.isArray(detail)
       ? detail.map((item) => item.msg).join(' · ')
-      : 'The local API is unavailable. Check that the backend is running.')
+      : 'The local API is unavailable. Check that the backend is running.', response.status)
   }
   return result
 }

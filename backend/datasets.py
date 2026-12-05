@@ -10,7 +10,7 @@ from .order_delivery import sync_orders
 
 ORDER_FIELDS = {"order_id", "customer_id", "customer_name", "order_date", "region", "carrier",
                 "dispatch_date", "promised_date", "delivered_date", "promised_timestamp", "delivered_timestamp",
-                "order_status", "was_late", "outcome_known", "dispatch_features", "order_timestamp",
+                "order_status", "was_late", "outcome_known", "dispatch_features", "order_timestamp", "dispatch_timestamp",
                 "warehouse_id", "is_simulated"}
 
 
@@ -178,7 +178,7 @@ def refresh_records(db, affected):
                     return int(kind in ORDER_KINDS) * 2, sequence
                 data = {}
                 for candidate in sorted(candidates, key=precedence):
-                    for field in ("delivered", "promised", "order"):
+                    for field in ("delivered", "promised", "order", "dispatch"):
                         if field + "_date" in candidate.data:
                             data.pop(field + "_timestamp", None)
                     data.update(candidate.data)

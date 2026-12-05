@@ -1,6 +1,6 @@
-import { lazy, Suspense, type ReactNode } from 'react'
+import { lazy, Suspense, useState, type MouseEvent, type ReactNode } from 'react'
 import { ArrowDownToLine, CircleAlert, Database, Inbox } from 'lucide-react'
-import { formatDate, statuses, urgencies } from './api'
+import { formatDate, statuses, urgencies, workspaceAuthorization } from './api'
 import type { Activity, Filters, Point } from './api'
 
 const ChartPlot = lazy(() => import('./ChartPlot'))
@@ -69,7 +69,26 @@ export function Timeline({ entries }: { entries: Activity[] }) {
 }
 
 export function Download({ href, children }: { href: string; children: ReactNode }) {
-  return <a className="button" href={'/api' + href} download><ArrowDownToLine size={16}/>{children}</a>
+  const [error, setError] = useState('')
+  async function download(event: MouseEvent<HTMLAnchorElement>) {
+    const authorization = workspaceAuthorization()
+    if (!authorization) return
+    event.preventDefault(); setError('')
+    try {
+      const response = await fetch('/api' + href, { headers: { Authorization: authorization } })
+      if (!response.ok) throw new Error('Download failed. Check access and retry.')
+      const url = URL.createObjectURL(await response.blob())
+      const link = document.createElement('a')
+      link.href = url
+      link.download = response.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/)?.[1] ?? 'novacart-export'
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
+    } catch {
+      setError('Download failed. Check access and retry.')
+    }
+  }
+  return <><a className="button" href={'/api' + href} download onClick={download}><ArrowDownToLine size={16}/>{children}</a>
+    {error && <span role="alert">{error}</span>}</>
 }
 
 export function DataNotice({ onImport }: { onImport?: () => void }) {

@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import { Database, Upload } from 'lucide-react'
-import { api, formatDate, useApi } from './api'
+import { api, formatDate, setWorkspaceToken, useApi } from './api'
 import type { Dataset, ExtractComparison, Role } from './api'
 import { DataTable, ErrorMessage, Panel, Resource } from './components'
 import { Comparison } from './SprintViews'
@@ -22,6 +22,11 @@ type Entry = {
   mapping: Record<string, string>; preview?: Preview; error?: string; dirty?: boolean
 }
 
+function entryFor(file: File, mode: Entry['mode'] = 'update'): Entry {
+  return { id: crypto.randomUUID(), file, kind: 'auto', mapping: {}, mode, source_date: '',
+    error: !/\.csv$/i.test(file.name) || !file.size ? 'Choose a nonempty .csv file.' : undefined }
+}
+
 function SampleTable({ sample }: { sample: Sample[] }) {
   const headers = Array.from(new Set(sample.flatMap(Object.keys)))
   return <DataTable headers={headers.map(label => label.replaceAll('_', ' '))}
@@ -34,12 +39,12 @@ function Warnings({ warnings }: { warnings: Dataset['warnings'] }) {
       Object.entries(value).map(([field, count]) => field + ' (' + count + ')').join(', ') || 'None'])}/>
 }
 
-export function DataHub({ role, revision, refresh, onImported, publicDemo, onTest }: {
+export function DataHub({ role, revision, refresh, onImported, publicDemo, onTest, stagedFile }: {
   role: Role; revision: number; refresh: () => void; onImported: (message: string) => void
-  publicDemo: boolean; onTest: () => void
+  publicDemo: boolean; onTest: () => void; stagedFile?: File
 }) {
   const input = useRef<HTMLInputElement>(null)
-  const [entries, setEntries] = useState<Entry[]>([])
+  const [entries, setEntries] = useState<Entry[]>(() => stagedFile && role === 'admin' && !publicDemo ? [entryFor(stagedFile)] : [])
   const [selected, setSelected] = useState('')
   const [replacement, setReplacement] = useState<Dataset | null>(null)
   const [pending, setPending] = useState('')
@@ -58,11 +63,7 @@ export function DataHub({ role, revision, refresh, onImported, publicDemo, onTes
       setError(replacement ? 'Choose one CSV for replacement.' : 'Choose up to 20 files per batch.')
       return
     }
-    const incoming = Array.from(files, (file): Entry => ({
-      id: crypto.randomUUID(), file, kind: 'auto', mapping: {},
-      mode: replacement ? 'replace' : 'update', source_date: '',
-      error: !/\.csv$/i.test(file.name) || !file.size ? 'Choose a nonempty .csv file.' : undefined
-    }))
+    const incoming = Array.from(files, file => entryFor(file, replacement ? 'replace' : 'update'))
     setEntries(current => replacement ? incoming : [...current, ...incoming])
   }
 
@@ -74,7 +75,7 @@ export function DataHub({ role, revision, refresh, onImported, publicDemo, onTes
     if (pending || !targets.length) return
     if (mode === 'confirm' && (!ready || (replacement &&
       !window.confirm('Replace this dataset? Active records and analytics may change. Ticket statuses, assignments and response history are retained.')))) return
-    setPending(mode === 'preview' ? 'Validating CSV files…' : 'Importing dataset batch…')
+    setPending(mode === 'preview' ? 'Uploading and validating CSV files…' : 'Importing and indexing. Publication is in progress…')
     setError(''); setMessage('')
     const body = new FormData()
     targets.forEach(entry => body.append('files', entry.file))
@@ -92,7 +93,7 @@ export function DataHub({ role, revision, refresh, onImported, publicDemo, onTes
       } else {
         const result = await api<{ imported: number; files: number[] }>('/datasets/batch/confirm', role, { method: 'POST', body })
         setEntries([]); setReplacement(null)
-        onImported(result.imported + ' source records applied across ' + result.files.length + ' files.')
+        onImported('Published ' + result.imported + ' source records across ' + result.files.length + ' files. Search index updated.')
       }
     } catch (err) {
       if (mode === 'preview') targets.forEach(entry => edit(entry.id, { dirty: true }))
@@ -122,6 +123,14 @@ export function DataHub({ role, revision, refresh, onImported, publicDemo, onTes
           <p>This public workspace is read-only and already contains synthetic demo data.</p>
           <button className="button primary" onClick={onTest}>Test Your Data</button>
         </div> : role === 'admin' ? <>
+          {stagedFile && entries.some(entry => entry.file === stagedFile) && <div className="notice">
+            {stagedFile.name} is ready for review. Validate the file, then confirm the import to publish it to the shared workspace.
+          </div>}
+          <details><summary>Administrator access</summary>
+            <label className="inline-field">Workspace token, if configured<input type="password" autoComplete="off"
+              onChange={e => setWorkspaceToken(e.target.value)} /></label>
+            <p className="muted">The token stays in memory until this browser page reloads.</p>
+          </details>
           <input ref={input} hidden type="file" accept=".csv,text/csv" multiple={!replacement} aria-label="CSV files"
             onChange={e => { if (e.currentTarget.files) add(e.currentTarget.files); e.currentTarget.value = '' }}/>
           <div className="data-notice" onDragOver={e => e.preventDefault()} onDrop={e => {
@@ -140,7 +149,7 @@ export function DataHub({ role, revision, refresh, onImported, publicDemo, onTes
           </div>
         </> : <p>Switch to the Admin workspace to manage dataset sources.</p>}
         {pending && <div className="notice" role="status">{pending}</div>}
-        {error && <ErrorMessage message={error}/>}
+        {error && <ErrorMessage message={'Failed · ' + error}/>}
         {message && <div className="notice" role="status">{message}</div>}
       </div>
     </Panel>

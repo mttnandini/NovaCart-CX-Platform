@@ -26,6 +26,12 @@ with TestClient(app) as client:
     assert client.get("/api/demo").json() == {"public_demo": True}
     assert client.get("/api/health").json() == {"status": "ok"}
     assert client.get("/api/overview").json()["feedback"] == 4
+    tracking = client.get("/api/order-tracking", params={"order_id": "DEMO-101"})
+    assert tracking.status_code == 200 and tracking.json()["from_csv"] is True
+    assert tracking.json()["risk"] is None
+    assert client.post("/api/order-tracking", params={"order_id": "DEMO-101"}).status_code == 403
+    answer = client.post("/api/assistant", json={"question": "Show complaints about damaged items"}).json()
+    assert [record["feedback_id"] for record in answer["evidence"]] == ["DEMO-F3"]
     assert all(item["simulated"] for item in client.get("/api/orders").json()["items"])
     assert client.get("/api/delivery-risk").json()["status"] == "Not configured"
     assert client.get("/api/reports/pdf").content.startswith(b"%PDF")

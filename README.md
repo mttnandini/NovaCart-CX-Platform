@@ -25,6 +25,9 @@ All settings are optional for local development. Copy `.env.example` to `.env` o
 | `NOVACART_DELIVERY_MODEL_DIR` | `models/delivery-risk/`. Trusted local directory for versioned dispatch models. |
 | `NOVACART_PUBLIC_DEMO` | Off for local development. Set to `1` for a read-only public demo using synthetic data. Both local model artifacts are disabled in this mode. |
 | `NOVACART_CSV_TEST_MODELS` | Off by default. Set to `1` to permit trusted server-side artifacts for isolated CSV inference in public demo mode. Regular demo views continue to use their existing model restrictions. |
+| `NOVACART_ADMIN_TOKEN` | Unset by default. Server-side bearer token for an authorized private remote workspace. A local loopback workspace can use the Admin role when a token is unset. Public mode blocks writes even with a valid token. |
+| `NOVACART_AI_ASSISTANT_ENABLED` | Off by default. Enables optional OpenAI synthesis. Exact counts and local feedback retrieval remain available without it. |
+| `NOVACART_LLM_MODEL` and `OPENAI_API_KEY` | Required for optional OpenAI synthesis. Set them on the backend. Use a model that supports the Responses API and JSON output. |
 | `NOVACART_STATIC_DIR` | Unset for Vite development. Set to `frontend/dist` to serve the production frontend from FastAPI. Docker sets this automatically. |
 | `PORT` | Defaults to `10000` in Docker. The hosting provider can supply a different port. |
 
@@ -98,6 +101,15 @@ The API accepts a raw UTF-8 comma-separated body with `Content-Type: text/csv` a
 
 Local testing can use the existing model paths. To intentionally enable public-demo inference, set `NOVACART_CSV_TEST_MODELS=1` and supply a trusted artifact through the normal model settings. Visitors supply feature rows only. Test inference uses dispatch-time fields and does not train a model or look up historical outcomes by order ID.
 
+## Publish data and ask NovaCart AI
+
+1. In the editable **Admin workspace**, select the Gold files in **Data Hub**. The app detects order analytics, dispatch data and joined feedback. Review the validation results and confirm the batch once.
+2. NovaCart publishes the structured records and a derived SQLite FTS5 search index in one transaction. If indexing fails, the previous publication stays available and the import can be retried. Identical uploaded files are detected by hash, and stable order and feedback IDs prevent duplicate records. Source replacements and removals update the same index. Open dashboards check for a new publication every 15 seconds, while the importing tab refreshes immediately.
+3. In **Insights → Ask NovaCart AI**, try “How many orders were delivered late?”, “Which carrier has the most late deliveries?”, or “Show complaints about damaged items.” Answer cards show the calculated scope, publication, record IDs and active sources. Use the date inputs for a specific period. The observed late rate and counts only use recorded delivery outcomes. Unsupported calculations return an explanation.
+4. OpenAI is optional. Set the assistant flag, API key and model in backend environment settings to enable it. NovaCart retrieves feedback locally and sends only fixed topic labels and temporary evidence references to the Responses API with storage disabled. NovaCart keeps the question, raw feedback, customer details and record IDs local. The response is validated against the selected evidence and cannot issue database commands. If OpenAI is unavailable or rate-limited, local calculations and evidence still work. [OpenAI Responses API](https://developers.openai.com/api/reference/resources/responses/methods/create)
+
+For a private remote workspace, configure a strong `NOVACART_ADMIN_TOKEN` server-side and use **Administrator access** in Data Hub. The browser keeps the token in memory for the current page session. Internet-facing private customer systems require individual accounts and production-grade authorization. Render's public demo mode uses only the seeded synthetic dataset and blocks persistent imports. Temporary Test Your Data outputs are never indexed. Render Free storage is ephemeral and is unsuitable for durable private imports.
+
 ## Standup walkthrough
 
 1. **Public demo.** Open [NovaCart on Render](https://novacart-cx-platform.onrender.com). Select **Admin workspace** to see synthetic Overview, Orders, Ticket, and Analytics data. Open Delivery risk and Model evaluation to see actual configured coverage and honest unavailable states. Test Your Data results remain separate from these dashboards.
@@ -149,6 +161,8 @@ Analytics and PDF reports use observed outcomes for late rates, with late orders
 
 ### Order Delivery Prediction
 
+Open **Operations → Order Tracking** and enter an exact order ID from **Orders**. It reads the published workspace and refreshes the lookup about every 30 seconds while visible. The timeline includes only dated milestones from imported records. The promised delivery date appears separately, and older imports may show a dispatch date without a time. The page lists contributing CSV sources and uses declared source dates when available. If they are absent, the latest recorded milestone date is labeled as a fallback. Public mode supports read-only lookup against the synthetic demo data. This page uses local application data and does not call OpenAI or carriers.
+
 Open **Operations → Orders**. Confirming an order or dispatch CSV in **Data Hub** tracks its orders by stable ID. Lifecycle uses the imported status and milestone dates. For an undelivered order, the lifecycle can show Delayed after the promised deadline. An offset-aware deadline uses its declared offset. Date-only deadlines are evaluated after the full day in the workspace time zone (America/New_York).
 
 New dispatch scores are stored when eligible dispatch inputs or the model version change. Use **Refresh predictions** after placing a new artifact in the model directory or to backfill earlier imports. Dashboard reads do not retrain or rescore. A revised promise makes an earlier operational score unavailable until a new qualifying dispatch snapshot is scored. Historical holdout scores and external prediction files remain available in **Delivery risk**. Historical scores shown in Orders are retrospective and never open operational alerts.
@@ -161,7 +175,7 @@ Order alerts are internal. The 10% alert cutoff is provisional and can be change
 
 SQLite persists to `novacart.sqlite3` by default. Startup creates the source-tracking tables and adds a backward-compatible active flag to existing feedback. Existing rows remain active. Copy `.env.example` to `.env` to override the database URL. PostgreSQL adoption requires a driver and migration and concurrency testing.
 
-Role selection and admin checks are for local demo use. Access is based on a client-supplied role. Response approvals and simulations are recorded locally, and ticket status is updated separately through ticket operations. Ask NovaCart handles supported count and grouping questions. Use filters for specific dates, regions, categories, carriers, priorities or statuses.
+Role selection is a local demo convenience. Remote editable workspaces require a server-configured token. Response approvals and simulations are recorded locally, and ticket status is updated separately through ticket operations. Use filters for specific dates, regions, categories, carriers, priorities or statuses.
 
 ## Verification
 
