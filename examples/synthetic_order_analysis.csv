@@ -1,0 +1,4 @@
+order_id,customer_id,order_date,dispatch_date,promised_date,delivered_date,carrier,shipping_region,was_late,outcome_known
+MVP-ORDER-01,MVP-C01,2026-10-01,2026-10-03,2026-10-04,2026-10-05,Sample Parcel,West,1,1
+MVP-ORDER-02,MVP-C02,2026-10-02,2026-10-03,2026-10-06,2026-10-05,Example Freight,East,0,1
+MVP-ORDER-03,MVP-C03,2026-10-04,2026-10-05,2026-10-07,,Sample Parcel,West,,0

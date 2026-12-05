@@ -21,7 +21,7 @@ type OrdersResult = {
   alerts: { order_id: string; opened_at: string; recommendation: string }[]
 }
 
-export function Orders({ role, revision, refresh }: { role: Role; revision: number; refresh: () => void }) {
+export function Orders({ role, revision, refresh, publicDemo }: { role: Role; revision: number; refresh: () => void; publicDemo?: boolean }) {
   const [filters, setFilters] = useState<Filters>({})
   const [page, setPage] = useState(1)
   const [selected, setSelected] = useState('')
@@ -85,7 +85,7 @@ export function Orders({ role, revision, refresh }: { role: Role; revision: numb
         <Panel title="High-risk orders by order month" detail="Uses the current scores and selected filters.">
           <Chart data={data.trend} line/>
         </Panel>
-        <OrderSettings key={data.threshold} data={data} role={role} refresh={refresh}/>
+        <OrderSettings key={data.threshold} data={data} role={role} refresh={refresh} editable={role === 'admin' && !publicDemo}/>
       </>
     }}</Resource>
   </>
@@ -117,7 +117,7 @@ function OrderDetails({ order, role, close }: { order: Order; role: Role; close:
   </Panel>
 }
 
-function OrderSettings({ data, role, refresh }: { data: OrdersResult; role: Role; refresh: () => void }) {
+function OrderSettings({ data, role, refresh, editable }: { data: OrdersResult; role: Role; refresh: () => void; editable: boolean }) {
   const [threshold, setThreshold] = useState(String(data.threshold * 100))
   const [cutoff, setCutoff] = useState<Cutoff>({ warehouse_id: '', cutoff: '', timezone: '' })
   const [busy, setBusy] = useState(false)
@@ -136,7 +136,7 @@ function OrderSettings({ data, role, refresh }: { data: OrdersResult; role: Role
   }
   return <>
     <Panel title="Risk settings" detail="This threshold controls new dispatch alerts. The dashboard uses the saved model without retraining.">
-      {role === 'admin' && <form className="panel-body form-row"
+      {editable && <form className="panel-body form-row"
         onSubmit={event => save(event, '/settings', json({ high_threshold: Number(threshold) / 100 }, 'PUT'), 'Risk cutoff saved.')}>
         <label>High-risk cutoff (%)<input type="number" min="0" max="100" step="any" required value={threshold}
           onChange={event => setThreshold(event.target.value)}/></label>
@@ -146,12 +146,12 @@ function OrderSettings({ data, role, refresh }: { data: OrdersResult; role: Role
       </form>}
     </Panel>
     <Panel title="Warehouse dispatch cutoffs" detail="Use verified warehouse schedules. Cutoff checks are separate from the late-delivery probability.">
-      {data.warehouse_cutoffs.length ? <DataTable headers={['Warehouse ID', 'Daily local cutoff', 'Time zone', ...(role === 'admin' ? ['Actions'] : [])]}
-        rows={data.warehouse_cutoffs.map(row => [row.warehouse_id, row.cutoff, row.timezone, ...(role === 'admin' ? [
+      {data.warehouse_cutoffs.length ? <DataTable headers={['Warehouse ID', 'Daily local cutoff', 'Time zone', ...(editable ? ['Actions'] : [])]}
+        rows={data.warehouse_cutoffs.map(row => [row.warehouse_id, row.cutoff, row.timezone, ...(editable ? [
           <button className="button" disabled={busy} onClick={() => save(null, '/warehouse-cutoff/' + encodeURIComponent(row.warehouse_id),
             { method: 'DELETE' }, 'Warehouse cutoff disabled.')}>Disable</button>] : [])])}/>
         : <Empty title="Not configured" detail="Supply a warehouse cutoff time and time zone to enable cutoff checks."/>}
-      {role === 'admin' && <form className="panel-body form-row"
+      {editable && <form className="panel-body form-row"
         onSubmit={event => save(event, '/warehouse-cutoff', json(cutoff, 'PUT'), 'Warehouse cutoff saved.')}>
         <label>Warehouse ID<input required maxLength={100} value={cutoff.warehouse_id}
           onChange={event => setCutoff({ ...cutoff, warehouse_id: event.target.value })}/></label>

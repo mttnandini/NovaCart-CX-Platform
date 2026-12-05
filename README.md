@@ -55,7 +55,7 @@ Create an empty **private** GitHub repository named `NovaCart-CX-Platform`. From
 
 ```powershell
 git init -b main
-git add -- .gitignore .dockerignore .env.example Dockerfile README.md requirements.txt 06_model.py backend frontend tests
+git add -- .gitignore .dockerignore .env.example Dockerfile README.md requirements.txt 06_model.py backend frontend tests examples
 git status --short
 git diff --cached --stat
 git diff --cached
@@ -86,26 +86,30 @@ Open <http://127.0.0.1:8001> and check that it labels the synthetic public works
 
 ## Test Your Data
 
-Open **Test Your Data** from Welcome or the sidebar, or go to <http://127.0.0.1:5173/#test-data>. To check public demo behavior, use the same route at port `8001` with the public configuration above. Select the dataset type, choose a synthetic CSV, and select **Analyze CSV**. The page displays an input preview, validation findings, scored rows, and a results CSV download.
+Open **Test Your Data** at <http://127.0.0.1:5173/#test-data>. In the public configuration above, use port `8001`. Select a dataset type, upload a synthetic CSV, and choose **Analyze CSV**. The page shows a preview, valid, rejected and duplicate counts, validation findings, charts, and a results CSV download. A duplicate ID keeps its first valid row. Optional blank metadata does not invalidate a row. Invalid ratings are reported and omitted while the feedback text is still analyzed.
 
-A minimal synthetic customer feedback file:
+| Gold schema | Test Your Data mode | Synthetic demo file |
+| --- | --- | --- |
+| `feedback_with_orders.csv` | **Customer feedback**. Requires feedback ID and text. Shows category, rule-based urgency, classification source, and suggested action. | [Synthetic feedback](examples/synthetic_feedback.csv) |
+| `orders_at_dispatch.csv` | **Dispatch orders**. Requires order ID and the dispatch feature columns listed on the page. Shows probabilities and risk levels when a trusted model is available. The default 10% cutoff is provisional. | [Synthetic dispatch](examples/synthetic_dispatch.csv) |
+| `orders_analysis.csv` | **Historical order analysis**. Requires order ID and either known/late flags or promised/delivered dates. Shows observed outcomes, carrier and region comparisons, and coverage. Unknown outcomes stay outside the late-rate denominator. | [Synthetic historical orders](examples/synthetic_order_analysis.csv) |
 
-```csv
-feedback_id,text
-TEST-01,My package was delayed
-TEST-02,I was charged twice
-```
-
-A minimal synthetic dispatch file:
-
-```csv
-order_id,order_date,dispatch_date,order_amount,discount_amount,items,is_first_order,account_age_days,lane_load_ratio,main_category,carrier,service_level,shipping_region
-TEST-ORDER,2026-10-01,2026-10-03,75,5,2,0,90,0.95,Furniture,Sample Parcel,Standard,West
-```
-
-The API accepts a raw UTF-8 comma-separated body with `Content-Type: text/csv` at `POST /api/test-data?kind=feedback` or `?kind=dispatch`. Each file can contain up to 5 MB (5,000,000 bytes), 15,000 data records, and 64 columns. Split larger extracts and keep the header in each part. The request has 30 seconds to upload and analyze. Parsing and model inference run in bounded batches, and only one test is admitted at a time to limit memory use on Render Free. Rate limits are six tests per client address and 20 per service instance per minute. These limits are per server process. No uploaded files, input excerpts, or results are written to storage. The browser holds the current result until it is cleared or the page is left.
+The API accepts a raw UTF-8 comma-separated body with `Content-Type: text/csv` at `POST /api/test-data` with `kind=feedback`, `kind=dispatch`, or `kind=order_analytics`. Dispatch accepts an optional `threshold` from 0 to 1. Each file can contain up to 5 MB (5,000,000 bytes), 15,000 data records, and 64 columns. Split larger extracts and keep the header in each part. The request has 30 seconds to upload and analyze. Parsing and inference run in bounded batches, and only one test runs at a time. Rate limits are six tests per client address and 20 per service instance per minute. No uploaded files, input excerpts, or results are written to storage. The browser holds the result until you clear it or leave the page.
 
 Local testing can use the existing model paths. To intentionally enable public-demo inference, set `NOVACART_CSV_TEST_MODELS=1` and supply a trusted artifact through the normal model settings. Visitors supply feature rows only. Test inference uses dispatch-time fields and does not train a model or look up historical outcomes by order ID.
+
+## Standup walkthrough
+
+1. **Public demo.** Open [NovaCart on Render](https://novacart-cx-platform.onrender.com). Select **Admin workspace** to see synthetic Overview, Orders, Ticket, and Analytics data. Open Delivery risk and Model evaluation to see actual configured coverage and honest unavailable states. Test Your Data results remain separate from these dashboards.
+2. **Temporary CSV analysis.** Use the three synthetic files above. In feedback, show the urgency and recommended action for a billing complaint. In historical analysis, show the late rate and the count of unknown outcomes. In dispatch analysis, explain the provisional cutoff and show either scores or the model status, depending on the deployment. Download a results CSV.
+3. **Support Agent workspace.** Filter the ticket queue by category, urgency, or status. Open an unresolved ticket, review its customer/order context, and preview a response draft. The public demo is read-only. Local editable mode supports status changes and review notes. Drafts remain decision support.
+4. **Local Admin workspace.** Start both servers using **Run locally**. From Data Hub, select the linked feedback CSV or a complementary batch, validate it, and choose **Confirm import and view Overview**. Explore the shared records from Overview. Use Reports for PDF and CSV exports.
+
+### MVP limitations
+
+Public demo datasets are synthetic. A trusted complaint artifact is optional and rule fallback is labeled. Dispatch Logistic Regression estimates risk from dispatch-time features. Order-stage prediction remains unavailable until original order-time snapshots and verified outcomes are supplied. Held-out delivery results and verified complaint labels are displayed only when available. Suggested actions and draft text require human review.
+
+**Phase 2 / OCR.** OCR is not implemented. Future work can add isolated extraction and preview for delivery receipts, shipping labels, and customer documents before a user confirms any derived fields.
 
 ## Verify the Data Hub and PDF export in Chrome
 

@@ -44,7 +44,7 @@ const tourSteps = {
     'Check Dataset inventory and Import history for sources, dates and batches.',
   ],
   'test-data': [
-    'Choose feedback or dispatch orders and upload a synthetic or non-sensitive CSV.',
+    'Choose feedback, dispatch orders or historical order analysis and upload a synthetic or non-sensitive CSV.',
     'Review validation findings and download the analysis without importing records.',
   ],
   overview: [
@@ -120,7 +120,7 @@ function App() {
   function switchRole(next: Role) {
     setRole(next); localStorage.setItem('novacart-role', next)
   }
-  const common = { role, revision, refresh: () => setRevision(value => value + 1) }
+  const common = { role, revision, publicDemo: !!demo.data?.public_demo, refresh: () => setRevision(value => value + 1) }
   function imported(message: string) {
     setImportMessage(message)
     setFilters({})
@@ -162,7 +162,7 @@ function App() {
             {page === 'overview' && importMessage && <div className="notice" role="status">{importMessage} Operations and Insights now use this shared data.
               <button className="button subtle" onClick={() => setImportMessage('')}>Dismiss</button></div>}
             {page === 'overview' && <Dashboard {...common} onImport={role === 'admin' && !demo.data?.public_demo ? () => navigate('imports') : undefined}
-              views={entries.filter(entry => ['orders', 'tickets', 'urgent', 'responses', 'customers', 'analytics'].includes(entry.id))
+              views={entries.filter(entry => ['orders', 'tickets', 'urgent', 'responses', 'customers', 'analytics', 'delivery-risk'].includes(entry.id))
                 .map(entry => ({ title: entry.title, open: () => navigate(entry.id) }))}/>}
             {page === 'imports' && <DataHub {...common} onImported={imported} publicDemo={!!demo.data?.public_demo}
               onTest={() => navigate('test-data')}/>}

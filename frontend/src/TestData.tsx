@@ -1,19 +1,34 @@
 import { useRef, useState, type FormEvent } from 'react'
 import { Download, FileUp } from 'lucide-react'
-import { api, type Point, type Role } from './api'
+import { api, type Delivery, type Point, type Role } from './api'
 import { Chart, DataTable, ErrorMessage, Panel } from './components'
+import { ObservedDelivery } from './SprintViews'
 
-type Kind = 'feedback' | 'dispatch'
+type Kind = 'feedback' | 'dispatch' | 'order_analytics'
 type Report = {
-  kind: Kind; received: number; analyzed: number; scored: number; skipped: number
+  kind: Kind; received: number; valid: number; rejected: number; duplicates: number; scored: number; finding_count: number
+  threshold: number; high_risk: number; observed: Delivery | null
   model_status: string; issues: string[]; chart: Point[]; csv: string
   preview: Record<string, string>[]
   results: Record<string, string | number | null>[]
 }
 
 const MAX_BYTES = 5_000_000
-const feedbackColumns = ['feedback_id', 'category', 'urgency', 'source', 'suggested_action', 'review']
-const dispatchColumns = ['order_id', 'risk_probability', 'source', 'model_version']
+const resultColumns: Record<Kind, string[]> = {
+  feedback: ['feedback_id', 'type', 'category', 'urgency', 'source', 'suggested_action', 'review'],
+  dispatch: ['order_id', 'risk_probability', 'risk_level', 'source', 'model_version', 'suggested_action'],
+  order_analytics: ['order_id', 'observed_outcome', 'carrier', 'region', 'dispatch_date', 'promised_date', 'delivered_date'],
+}
+const previewColumns: Record<Kind, string[]> = {
+  feedback: ['feedback_id', 'text'],
+  dispatch: ['order_id', 'dispatch_date', 'carrier', 'shipping_region'],
+  order_analytics: ['order_id', 'dispatch_date', 'carrier', 'region'],
+}
+const instructions: Record<Kind, string> = {
+  feedback: 'Use feedback_with_orders.csv or a CSV with feedback_id and text. Feedback dates and ratings are optional.',
+  dispatch: 'Use orders_at_dispatch.csv. Required columns are order_id, order_date, dispatch_date, order_amount, discount_amount, items, is_first_order, account_age_days, lane_load_ratio, main_category, carrier, service_level and shipping_region.',
+  order_analytics: 'Use orders_analysis.csv or a CSV with order_id and outcome_known plus was_late, or promised_date plus delivered_date. Carrier and shipping region are optional.',
+}
 
 export function TestData({ role }: { role: Role }) {
   const [kind, setKind] = useState<Kind>('feedback')
@@ -22,6 +37,7 @@ export function TestData({ role }: { role: Role }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [page, setPage] = useState(0)
+  const [threshold, setThreshold] = useState('10')
   const input = useRef<HTMLInputElement>(null)
 
   async function submit(event: FormEvent) {
@@ -34,7 +50,7 @@ export function TestData({ role }: { role: Role }) {
     }
     setBusy(true)
     try {
-      const report = await api<Report>('/test-data?kind=' + kind, role, {
+      const report = await api<Report>('/test-data?kind=' + kind + '&threshold=' + Number(threshold) / 100, role, {
         method: 'POST', headers: { 'Content-Type': 'text/csv' }, body: file,
         signal: AbortSignal.timeout(45_000),
       })
@@ -56,24 +72,24 @@ export function TestData({ role }: { role: Role }) {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 
-  const resultColumns = kind === 'feedback' ? feedbackColumns : dispatchColumns
-  const previewColumns = kind === 'feedback' ? ['feedback_id', 'text'] : ['order_id', 'dispatch_date', 'carrier', 'shipping_region']
   return <>
     <div className="notice">For demonstration purposes only. Upload synthetic or non-sensitive data. Uploaded files are processed temporarily and are not saved.</div>
-    <Panel title="Analyze a CSV" detail="Use a comma-separated UTF-8 file up to 5 MB and 15,000 records. Split larger extracts into separate files. Testing does not create orders, tickets or import batches.">
+    <Panel title="Analyze a CSV" detail="Use a UTF-8 CSV up to 5 MB and 15,000 records. Split larger files and keep the header in each part. These results stay on this page. The Admin and Support dashboards use Data Hub imports.">
       <form className="panel-body stack" onSubmit={submit}>
         <div className="form-row">
           <label>Dataset type<select value={kind} disabled={busy} onChange={e => {
             setKind(e.target.value as Kind); setResult(null); setError('')
           }}>
             <option value="feedback">Customer feedback</option><option value="dispatch">Dispatch orders</option>
+            <option value="order_analytics">Historical order analysis</option>
           </select></label>
           <label className="grow">CSV file<input ref={input} type="file" accept=".csv,text/csv" disabled={busy}
             onChange={e => { setFile(e.target.files?.[0] ?? null); setResult(null); setError('') }}/></label>
+          {kind === 'dispatch' && <label>High-risk cutoff (%)<input type="number" min={0} max={100} step="any" required
+            value={threshold} disabled={busy} onChange={e => { setThreshold(e.target.value); setResult(null) }}/></label>}
           <button className="button primary" disabled={busy || !file}><FileUp size={16}/>{busy ? 'Analyzing…' : 'Analyze CSV'}</button>
         </div>
-        <p className="muted">{kind === 'feedback' ? 'Required columns: feedback_id and text.' :
-          'Required columns: order_id, order_date, dispatch_date, order_amount, discount_amount, items, is_first_order, account_age_days, lane_load_ratio, main_category, carrier, service_level, shipping_region.'}</p>
+        <p className="muted">{instructions[kind]} {kind === 'dispatch' && 'The default 10% cutoff is provisional.'}</p>
         {busy && <p role="status">Validating and analyzing the file…</p>}
         {error && <ErrorMessage message={error}/>}
       </form>
@@ -81,10 +97,12 @@ export function TestData({ role }: { role: Role }) {
     {result && <>
       <Panel title="Analysis summary" detail={result.model_status}>
         <div className="panel-body stack">
-          <p role="status">{result.received} received · {result.analyzed} analyzed · {result.scored} model-scored · {result.skipped} skipped</p>
+          <p role="status">{result.received} received · {result.valid} valid · {result.rejected} rejected · {result.duplicates} duplicates
+            {kind !== 'order_analytics' && ' · ' + result.scored + ' model-scored'}</p>
+          {kind === 'dispatch' && result.scored > 0 && <p>{result.high_risk} of {result.scored} scored orders meet the {Number((result.threshold * 100).toFixed(2))}% cutoff.</p>}
           {result.issues.length > 0 && <div><strong>Validation findings</strong>
             <ul className="plain-list">{result.issues.map(issue => <li key={issue}>{issue}</li>)}</ul>
-            {result.skipped > result.issues.length && <p>Showing the first {result.issues.length} issues.</p>}
+            {result.finding_count > result.issues.length && <p>Showing {result.issues.length} of {result.finding_count} findings.</p>}
           </div>}
           <div className="button-row">
             <button className="button" disabled={!result.results.length} onClick={() => download(result)}><Download size={16}/>Download results CSV</button>
@@ -92,17 +110,18 @@ export function TestData({ role }: { role: Role }) {
           </div>
         </div>
       </Panel>
-      <Panel title={kind === 'feedback' ? 'Complaint categories' : 'Predicted delivery risk distribution'}>
+      {result.observed ? <ObservedDelivery data={result.observed} filtered={false}/> : <Panel title={kind === 'feedback' ? 'Feedback categories' : 'Predicted delivery risk distribution'}>
         {result.chart.length ? <Chart data={result.chart}/> : <div className="panel-body"><p>No chart data is available.</p></div>}
-      </Panel>
+      </Panel>}
       <Panel title="Input preview" detail="Up to eight valid records, with feedback text shortened for display.">
-        <DataTable headers={previewColumns.map(column => column.replaceAll('_', ' '))}
-          rows={result.preview.map(row => previewColumns.map(column => row[column]))}/>
+        <DataTable headers={previewColumns[kind].map(column => column.replaceAll('_', ' '))}
+          rows={result.preview.map(row => previewColumns[kind].map(column => row[column]))}/>
       </Panel>
-      <Panel title="Analysis results" detail={kind === 'feedback' ? 'Urgency and suggested actions use support rules.' :
-        'Risk is a model estimate for late delivery. Observed outcomes are excluded from the model inputs.'}>
-        <DataTable headers={resultColumns.map(column => column.replaceAll('_', ' '))}
-          rows={result.results.slice(page * 20, (page + 1) * 20).map(row => resultColumns.map(column =>
+      <Panel title="Analysis results" detail={kind === 'feedback' ? 'Urgency and suggested actions are rule-based decision support.' :
+        kind === 'dispatch' ? 'The risk score estimates late delivery. The model uses dispatch-time inputs.' :
+          'Each row is one unique order with its observed outcome, when available.'}>
+        <DataTable headers={resultColumns[kind].map(column => column.replaceAll('_', ' '))}
+          rows={result.results.slice(page * 20, (page + 1) * 20).map(row => resultColumns[kind].map(column =>
             column === 'risk_probability' ? (typeof row[column] === 'number' ? (row[column] * 100).toFixed(1) + '%' : 'Not available') : row[column]))}/>
         {result.results.length > 20 && <div className="pagination">
           <span>Page {page + 1} of {Math.ceil(result.results.length / 20)}</span>

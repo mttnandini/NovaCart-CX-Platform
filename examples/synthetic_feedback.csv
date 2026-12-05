@@ -1,0 +1,4 @@
+feedback_id,customer_id,order_id,feedback_date,type,order_status,carrier,shipping_region,rating,text
+MVP-F01,MVP-C01,MVP-ORDER-01,2026-10-05,ticket,delayed,Sample Parcel,West,2,My package was delayed and I need a tracking update
+MVP-F02,MVP-C01,MVP-ORDER-01,2026-10-06,ticket,delayed,Sample Parcel,West,1,I was charged twice
+MVP-F03,MVP-C02,MVP-ORDER-02,2026-10-06,review,delivered,Example Freight,East,5,My order arrived on time

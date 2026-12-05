@@ -4,16 +4,18 @@ import { api, formatDate, json, query, useApi } from './api'
 import type { Filters, Overview, Point, Role, Ticket } from './api'
 import { Comparison, ObservedDelivery } from './SprintViews'
 
-type Common = { role: Role; revision: number }
+type Common = { role: Role; revision: number; publicDemo?: boolean }
 type Filtered = Common & { filters: Filters; setFilters: (value: Filters) => void }
 export function Dashboard({ role, revision, onImport, views }: Common & {
   onImport?: () => void; views: { title: string; open: () => void }[]
 }) {
   const result = useApi<Overview>('/overview', role, revision)
+  const risk = useApi<{ linked: number; high_risk: number; threshold: number; status: string }>('/delivery-risk', role, revision)
   return <Resource state={result}>{data => <>
     <div className="notice">Latest successful import · {data.latest_import ? new Date(data.latest_import).toLocaleString() : 'No datasets imported'} · {data.orders} unique linked orders</div>
     <div className="metric-grid">
-      {[['Total feedback', data.feedback, 'Unique feedback IDs from active feedback sources.'],
+      {[['Total orders', data.orders, 'Unique order IDs across active imports.'],
+        ['Total feedback', data.feedback, 'Unique feedback IDs from active feedback sources.'],
         ['Complaint tickets', data.complaints, 'Feedback flagged as a complaint by the source or a supported text signal.'],
         ['Urgent issues requiring action', data.urgent_open, 'High-priority complaints whose current status is unresolved.'],
         ['Average rating', data.rating_average ?? '—', 'Mean of ' + data.rated + ' feedback ratings on a 1–5 scale.']
@@ -25,6 +27,18 @@ export function Dashboard({ role, revision, onImport, views }: Common & {
       <div className="panel-body button-row">{views.map(view =>
         <button className="button" key={view.title} onClick={view.open}>{view.title}</button>)}</div>
     </Panel>}
+    <div className="dashboard-grid">
+      <Panel title="Observed delivery performance" detail="Late rate uses orders with known delivery outcomes.">
+        <div className="panel-body"><strong>{data.delivery.late_rate === null ? 'No known outcomes' : data.delivery.late_rate + '% late'}</strong>
+          <p>{data.delivery.known} known outcomes · {data.delivery.unknown} unknown</p></div>
+      </Panel>
+      <Panel title="Delivery-risk predictions" detail="Predictions are separate from observed delivery outcomes.">
+        <Resource state={risk}>{summary => <div className="panel-body">
+          <strong>{summary.linked ? summary.high_risk + ' high risk of ' + summary.linked + ' scored' : summary.status}</strong>
+          {summary.linked > 0 && <p>Cutoff {(summary.threshold * 100).toFixed(1)}%. See Delivery risk for the prediction sources.</p>}
+        </div>}</Resource>
+      </Panel>
+    </div>
     <div className="dashboard-grid">
       <Panel title="Complaint trend" detail="Each point counts complaints on the imported feedback date. Unknown means the date was unavailable."><Chart data={data.date} line/></Panel>
       <Panel title="Ticket status" detail="Counts active complaint tickets by current workspace status, including manual changes."><Breakdown values={data.status}/></Panel>
@@ -122,7 +136,7 @@ type EvaluationResult = {
   classes?: string[]; matrix?: number[][]; errors: { ticket_id: string; actual: string; predicted: string; text: string }[]
 }
 
-export function Evaluation({ role, revision, refresh }: Common & { refresh: () => void }) {
+export function Evaluation({ role, revision, refresh, publicDemo }: Common & { refresh: () => void }) {
   const [source, setSource] = useState('Rules')
   const [target, setTarget] = useState('category')
   const result = useApi<EvaluationResult>('/evaluation?source=' + source + '&target=' + target, role, revision)
@@ -143,7 +157,7 @@ export function Evaluation({ role, revision, refresh }: Common & { refresh: () =
   return <>
     <Panel title="Human review" detail="The sample spans category and urgency groups. Fill human_category, human_urgency (Low, Medium, High), or both. Mark human_verified as yes after review.">
       <div className="panel-body stack"><div><Download href="/evaluation/template">Export review sheet</Download></div>
-        {role === 'admin' && <div className="form-row"><label>Completed review CSV<input type="file" accept=".csv" onChange={e => setFile(e.target.files?.[0] ?? null)}/></label>
+        {role === 'admin' && !publicDemo && <div className="form-row"><label>Completed review CSV<input type="file" accept=".csv" onChange={e => setFile(e.target.files?.[0] ?? null)}/></label>
           <button className="button primary" disabled={!file || busy} onClick={upload}>{busy ? 'Importing…' : 'Import verified labels'}</button></div>}
         {error && <ErrorMessage message={error}/>}
         {message && <div className="notice" role="status">{message}</div>}

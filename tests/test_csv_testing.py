@@ -28,6 +28,7 @@ def test_feedback_validation_preview_and_download(client, monkeypatch):
     assert response.headers["Cache-Control"] == "no-store"
     report = response.json()
     assert (report["received"], report["analyzed"], report["scored"], report["skipped"]) == (4, 2, 0, 2)
+    assert (report["valid"], report["rejected"], report["duplicates"]) == (2, 1, 1)
     assert report["results"][0]["urgency"] == "High"
     assert report["results"][0]["source"] == "Rules"
     assert report["results"][0]["suggested_action"]
@@ -39,6 +40,7 @@ def test_feedback_validation_preview_and_download(client, monkeypatch):
 
 
 @pytest.mark.parametrize(("raw", "message"), [
+    (b"", "header"),
     (b"feedback_id,other\nX,Package delayed\n", "Missing required columns"),
     (b"feedback_id,text\nX,\x96\n", "UTF-8"),
     (b"feedback_id,text\nX,\x00\n", "binary"),
@@ -106,6 +108,11 @@ def test_dispatch_scoring_never_uses_outcomes(client, tmp_path, monkeypatch):
     assert 0 <= good["results"][0]["risk_probability"] <= 1
     changed = frame.assign(was_late=0, delivered_date="2030-02-02", outcome_known=0)
     assert analyze(client, changed.to_csv(index=False), "dispatch").json() == good
+    high = client.post("/api/test-data?kind=dispatch&threshold=0", content=data, headers={"Content-Type": "text/csv"}).json()
+    assert high["high_risk"] == 1 and high["results"][0]["risk_level"] == "High"
+    assert high["results"][0]["suggested_action"]
+    low = client.post("/api/test-data?kind=dispatch&threshold=1", content=data, headers={"Content-Type": "text/csv"}).json()
+    assert low["high_risk"] == 0 and low["results"][0]["risk_probability"] == high["results"][0]["risk_probability"]
     assert client.get("/api/imports").json() == []
 
 
@@ -115,3 +122,38 @@ def test_dispatch_missing_values_and_all_invalid_rows(client):
     report = analyze(client, pd.DataFrame([invalid]).to_csv(index=False), "dispatch").json()
     assert report["received"] == report["skipped"] == 1
     assert report["analyzed"] == 0 and report["results"] == []
+
+
+def test_gold_historical_schema_uses_known_outcomes_and_shipping_region(client):
+    data = """order_id,order_date,dispatch_date,promised_date,delivered_date,carrier,customer_region,shipping_region,was_late,outcome_known
+O1,09/01/2025,09/02/2025,09/03/2025 12:00:00,09/03/2025 13:00:00,Demo Carrier,East,West,,1
+O2,2025-09-01,2025-09-02,,,Demo Carrier,East,West,0,1
+O2,2025-09-01,2025-09-02,,,Demo Carrier,East,West,1,1
+O3,2025-09-01,,,,,East,West,,0
+O4,invalid,,,,,East,West,1,1
+O4,2025-09-01,,,,,East,West,,0
+"""
+    response = analyze(client, data, "order_analytics")
+    assert response.status_code == 200, response.text
+    report = response.json()
+    assert (report["received"], report["valid"], report["rejected"], report["duplicates"]) == (6, 4, 1, 1)
+    assert report["scored"] == 0
+    assert (report["observed"]["late"], report["observed"]["on_time"], report["observed"]["unknown"]) == (1, 1, 2)
+    assert report["observed"]["late_rate"] == 50
+    assert report["observed"]["region"][0]["name"] == "West"
+    assert "observed_outcome" in report["csv"] and "risk_probability" not in report["csv"]
+    assert analyze(client, "order_id,carrier\nO1,Demo Carrier\n", "order_analytics").status_code == 422
+
+
+def test_feedback_optional_dates_and_ratings_are_validated(client):
+    data = """feedback_id,text,feedback_date,rating,type
+F1,Wrong item,bad date,3,ticket
+F1,Wrong item,2025-12-01,3,ticket
+F2,Thank you,,6,review
+F3,Thank you,,,review
+"""
+    report = analyze(client, data).json()
+    assert (report["valid"], report["rejected"], report["duplicates"], report["finding_count"]) == (3, 1, 0, 2)
+    assert report["results"][0]["type"] == "ticket"
+    assert report["results"][1]["rating"] is None
+    assert "invalid date" in report["issues"][0] and "invalid rating" in report["issues"][1]

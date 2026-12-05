@@ -33,6 +33,11 @@ with TestClient(app) as client:
                        headers={"Content-Type":"text/csv"}).json()["results"][0]["source"] == "Rules"
     assert client.get("/api/overview").json()["feedback"] == 4
     assert client.get("/api/tickets/TEST-ONLY").status_code == 404
+    historical = client.post("/api/test-data?kind=order_analytics",
+                             content=b"order_id,outcome_known,was_late\nDEMO-TEST,1,1\n",
+                             headers={"Content-Type":"text/csv"}).json()
+    assert historical["observed"]["late"] == 1
+    assert all(order["order_id"] != "DEMO-TEST" for order in client.get("/api/orders").json()["items"])
     assert client.post("/api/imports/confirm", headers=admin).status_code == 403
     assert client.post("/api/datasets/batch/confirm", headers=admin).status_code == 403
     assert client.delete("/api/datasets/demo?confirmed=true", headers=admin).status_code == 403

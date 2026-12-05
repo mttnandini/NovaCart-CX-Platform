@@ -34,6 +34,9 @@ credentials*.json
 .aws/
 secrets/
 *.csv
+!examples/synthetic_feedback.csv
+!examples/synthetic_dispatch.csv
+!examples/synthetic_order_analysis.csv
 *.tsv
 gold/
 data/

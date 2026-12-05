@@ -21,16 +21,19 @@ export function Comparison({ value }: { value: ExtractComparison }) {
   </>
 }
 
-export function ObservedDelivery({ data }: { data: Delivery }) {
+export function ObservedDelivery({ data, filtered = true }: { data: Delivery; filtered?: boolean }) {
   return <>
-    <Panel title="Observed delivery outcomes" detail="Unique orders. Date filters use dispatch date when available and order date otherwise. Late rates exclude unknown outcomes.">
+    <Panel title="Observed delivery outcomes" detail={'Unique orders. Late rates exclude unknown outcomes.' +
+      (filtered ? ' Date filters use dispatch date when available and order date otherwise.' : '')}>
       <div className="panel-body"><strong>{data.late_rate === null ? 'Late rate unavailable' : data.late_rate + '% late'}</strong>
         <p>{data.known} known outcomes · {data.unknown} unknown</p></div>
       <Chart data={[{ name: 'Late', count: data.late }, { name: 'On time', count: data.on_time }, { name: 'Unknown', count: data.unknown }]}/>
     </Panel>
     {(['carrier', 'region'] as const).map(key => <Panel key={key} title={'Observed performance by ' + key}
-      detail="Rates are descriptive. Compare known and unknown coverage before comparing performance.">
-      <DataTable headers={[key, 'Late', 'On time', 'Unknown', 'Late rate']} rows={data[key].map(row =>
+      detail={'Rates are descriptive. Compare known and unknown coverage before comparing performance.' +
+        (!filtered && data[key].length > 20 ? ' The 20 largest groups are shown.' : '')}>
+      <DataTable headers={[key, 'Late', 'On time', 'Unknown', 'Late rate']} rows={(filtered ? data[key] :
+        [...data[key]].sort((a, b) => (b.known + b.unknown) - (a.known + a.unknown)).slice(0, 20)).map(row =>
         [row.name, row.late, row.on_time, row.unknown, row.late_rate === null ? '—' : row.late_rate + '%'])}/>
     </Panel>)}
   </>
@@ -47,7 +50,7 @@ type RiskResult = {
 
 const percentage = (value: number) => (value * 100).toFixed(1) + '%'
 
-export function DeliveryRisk({ role, revision, refresh }: { role: Role; revision: number; refresh: () => void }) {
+export function DeliveryRisk({ role, revision, refresh, publicDemo }: { role: Role; revision: number; refresh: () => void; publicDemo?: boolean }) {
   const [cohort, setCohort] = useState('all')
   const [thresholdInput, setThresholdInput] = useState('10')
   const [threshold, setThreshold] = useState(10)
@@ -113,7 +116,7 @@ export function DeliveryRisk({ role, revision, refresh }: { role: Role; revision
             row.investigation])}/>
       </Panel>
     </>}</Resource>
-    {role === 'admin' && <Panel title="Import model predictions" detail="Supply the delivery team’s dispatch-time predictions.">
+    {role === 'admin' && !publicDemo && <Panel title="Import model predictions" detail="Supply the delivery team’s dispatch-time predictions.">
       <div className="panel-body stack">
         <p>CSV columns: order_id, risk_probability, model_version, predicted_at, feature_columns.
           Separate feature names with a pipe and include a time-zone offset on each prediction timestamp.</p>
