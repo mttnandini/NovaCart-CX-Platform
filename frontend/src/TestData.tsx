@@ -11,7 +11,7 @@ type Report = {
   results: Record<string, string | number | null>[]
 }
 
-const MAX_BYTES = 256 * 1024
+const MAX_BYTES = 5_000_000
 const feedbackColumns = ['feedback_id', 'category', 'urgency', 'source', 'suggested_action', 'review']
 const dispatchColumns = ['order_id', 'risk_probability', 'source', 'model_version']
 
@@ -29,14 +29,14 @@ export function TestData({ role }: { role: Role }) {
     if (!file || busy) return
     setResult(null); setError(''); setPage(0)
     if (!/\.csv$/i.test(file.name) || file.size === 0 || file.size > MAX_BYTES) {
-      setError('Choose a nonempty .csv file up to 256 KiB.')
+      setError('Choose a nonempty .csv file up to 5 MB.')
       return
     }
     setBusy(true)
     try {
       const report = await api<Report>('/test-data?kind=' + kind, role, {
         method: 'POST', headers: { 'Content-Type': 'text/csv' }, body: file,
-        signal: AbortSignal.timeout(15_000),
+        signal: AbortSignal.timeout(45_000),
       })
       setResult(report)
     } catch (err) {
@@ -60,7 +60,7 @@ export function TestData({ role }: { role: Role }) {
   const previewColumns = kind === 'feedback' ? ['feedback_id', 'text'] : ['order_id', 'dispatch_date', 'carrier', 'shipping_region']
   return <>
     <div className="notice">For demonstration purposes only. Upload synthetic or non-sensitive data. Uploaded files are processed temporarily and are not saved.</div>
-    <Panel title="Analyze a CSV" detail="Use a comma-separated UTF-8 file up to 256 KiB and 500 records. Testing does not create orders, tickets or import batches.">
+    <Panel title="Analyze a CSV" detail="Use a comma-separated UTF-8 file up to 5 MB and 15,000 records. Split larger extracts into separate files. Testing does not create orders, tickets or import batches.">
       <form className="panel-body stack" onSubmit={submit}>
         <div className="form-row">
           <label>Dataset type<select value={kind} disabled={busy} onChange={e => {

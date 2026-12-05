@@ -65,6 +65,30 @@ def test_byte_row_timeout_and_rate_limits(client, monkeypatch):
     assert response.status_code == 429 and response.headers["Retry-After"] == "60"
 
 
+def test_upload_at_both_limits_is_analyzed_in_bounded_batches(client, monkeypatch):
+    sizes = []
+
+    class Classifier:
+        def predict(self, messages):
+            sizes.append(len(messages))
+            return ["Late delivery"] * len(messages)
+
+    monkeypatch.setattr(csv_testing, "configured_model", lambda **kwargs: (Classifier(), "Configured"))
+    header = "feedback_id,text\n"
+    base = "F00000,Package delayed\n"
+    padding, remainder = divmod(csv_testing.MAX_BYTES - len(header) - csv_testing.MAX_ROWS * len(base),
+                                csv_testing.MAX_ROWS)
+    csv = header + "".join(f"F{i:05},Package delayed" + " " * (padding + (i < remainder)) + "\n"
+                            for i in range(csv_testing.MAX_ROWS))
+    assert len(csv.encode("utf-8")) == csv_testing.MAX_BYTES
+    response = analyze(client, csv)
+    assert response.status_code == 200, response.text[:300]
+    report = response.json()
+    assert report["received"] == report["analyzed"] == report["scored"] == csv_testing.MAX_ROWS
+    assert len(report["preview"]) == 8 and len(report["csv"].splitlines()) == csv_testing.MAX_ROWS + 1
+    assert max(sizes) == csv_testing.BATCH_SIZE and sum(sizes) == csv_testing.MAX_ROWS
+
+
 def test_dispatch_scoring_never_uses_outcomes(client, tmp_path, monkeypatch):
     row = dispatch("D1", "2025-10-01", 1)
     invalid = dispatch("D2", "2025-10-02", 1)

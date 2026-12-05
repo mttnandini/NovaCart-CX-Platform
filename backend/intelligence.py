@@ -54,7 +54,30 @@ def configured_model(*, isolated_test=False):
         return None, "Configured classifier could not process raw text"
 
 
-def analyze(data, *, isolated_test=False):
+def classify_batch(model, messages):
+    if model is None:
+        return [(None, "") for _ in messages]
+    try:
+        categories = [str(value).strip() for value in model.predict(messages)]
+        if len(categories) != len(messages):
+            raise ValueError("Unexpected prediction count")
+    except Exception:
+        return [(None, "Classifier could not score this message.") for _ in messages]
+    if not callable(getattr(model, "predict_proba", None)):
+        return [(value, "Classifier supplied no score for automatic review.") for value in categories]
+    try:
+        scores = model.predict_proba(messages)
+        if len(scores) != len(messages):
+            raise ValueError("Unexpected score count")
+        return [(value, "Classifier did not return valid scores."
+                 if not len(row) or any(not isfinite(score) or not 0 <= score <= 1 for score in row)
+                 else "Classifier score falls below the workspace review threshold." if max(row) < 0.60 else "")
+                for value, row in zip(categories, scores)]
+    except Exception:
+        return [(value, "Classifier could not score this message.") for value in categories]
+
+
+def analyze(data, *, isolated_test=False, classification=None):
     message = data.get("text", "")
     content = message.casefold()
     matches = [name for name, rule in RULES.items() if re.search(rule, content)]
@@ -62,27 +85,16 @@ def analyze(data, *, isolated_test=False):
     supplied = data.get("category", "")
     category = supplied or (matches[0] if len(matches) == 1 else "Unclassified")
     source = "Imported" if supplied else "Rules"
-    model, _ = configured_model(isolated_test=True) if isolated_test else configured_model()
-    review_reason = ""
-    if model is not None and content.strip():
-        try:
-            predicted = str(model.predict([message])[0]).strip()
-            if not predicted:
-                review_reason = "Classifier returned no category."
-            elif not supplied:
-                category, source = predicted, "Classifier"
-            elif predicted.casefold() != supplied.casefold():
-                review_reason = f"Classifier category ({predicted}) differs from the imported category."
-            if not review_reason and callable(getattr(model, "predict_proba", None)):
-                scores = list(model.predict_proba([message])[0])
-                if not scores or any(not isfinite(score) or not 0 <= score <= 1 for score in scores):
-                    review_reason = "Classifier did not return valid scores."
-                elif max(scores) < 0.60:
-                    review_reason = "Classifier score falls below the workspace review threshold."
-            elif not review_reason:
-                review_reason = "Classifier supplied no score for automatic review."
-        except Exception:
-            review_reason = "Classifier could not score this message."
+    if classification is None:
+        model, _ = configured_model(isolated_test=True) if isolated_test else configured_model()
+        classification = classify_batch(model, [message])[0] if content.strip() else (None, "")
+    predicted, review_reason = classification
+    if predicted == "":
+        review_reason = "Classifier returned no category."
+    elif predicted and not supplied:
+        category, source = predicted, "Classifier"
+    elif predicted and predicted.casefold() != supplied.casefold():
+        review_reason = f"Classifier category ({predicted}) differs from the imported category."
     declared = data.get("urgency", "").title()
     if signals:
         urgency, reason = "High", f'Text includes “{signals.group()}”. Verify the issue promptly.'
