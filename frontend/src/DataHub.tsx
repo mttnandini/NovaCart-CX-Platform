@@ -34,7 +34,10 @@ function Warnings({ warnings }: { warnings: Dataset['warnings'] }) {
       Object.entries(value).map(([field, count]) => field + ' (' + count + ')').join(', ') || 'None'])}/>
 }
 
-export function DataHub({ role, revision, refresh }: { role: Role; revision: number; refresh: () => void }) {
+export function DataHub({ role, revision, refresh, onImported, publicDemo, onTest }: {
+  role: Role; revision: number; refresh: () => void; onImported: (message: string) => void
+  publicDemo: boolean; onTest: () => void
+}) {
   const input = useRef<HTMLInputElement>(null)
   const [entries, setEntries] = useState<Entry[]>([])
   const [selected, setSelected] = useState('')
@@ -89,8 +92,7 @@ export function DataHub({ role, revision, refresh }: { role: Role; revision: num
       } else {
         const result = await api<{ imported: number; files: number[] }>('/datasets/batch/confirm', role, { method: 'POST', body })
         setEntries([]); setReplacement(null)
-        setMessage(result.imported + ' records imported across ' + result.files.length + ' files.')
-        refresh()
+        onImported(result.imported + ' source records applied across ' + result.files.length + ' files.')
       }
     } catch (err) {
       if (mode === 'preview') targets.forEach(entry => edit(entry.id, { dirty: true }))
@@ -114,22 +116,25 @@ export function DataHub({ role, revision, refresh }: { role: Role; revision: num
   return <>
     <Panel title={replacement ? 'Replace ' + replacement.filename : 'Upload datasets'}
       detail={replacement ? 'The replacement updates source records and analytics. Ticket activity and response history are retained.'
-        : 'Upload up to 20 CSVs. Validate each file before confirming the batch.'}>
+        : 'Confirm a batch here once. Overview, Operations, and Insights read the same imported records.'}>
       <div className="panel-body stack">
-        {role === 'admin' ? <>
+        {publicDemo ? <div className="button-row">
+          <p>This public workspace is read-only and already contains synthetic demo data.</p>
+          <button className="button primary" onClick={onTest}>Test Your Data</button>
+        </div> : role === 'admin' ? <>
           <input ref={input} hidden type="file" accept=".csv,text/csv" multiple={!replacement} aria-label="CSV files"
             onChange={e => { if (e.currentTarget.files) add(e.currentTarget.files); e.currentTarget.value = '' }}/>
           <div className="data-notice" onDragOver={e => e.preventDefault()} onDrop={e => {
             e.preventDefault(); add(e.dataTransfer.files)
           }}><span className="empty-icon"><Upload size={18}/></span>
             <div><strong>{replacement ? 'Drop a replacement CSV' : 'Drop CSV files here'}</strong>
-              <p>Customer feedback, order analytics, orders at dispatch and feedback with orders.</p></div>
+              <p>For the broadest coverage with one file, choose a feedback-with-orders CSV. Select up to 20 complementary files in one batch.</p></div>
             <button className="button" disabled={!!pending} onClick={() => input.current?.click()}>{replacement ? 'Choose CSV' : 'Choose CSV files'}</button>
           </div>
           <div className="button-row">
             <button className="button" disabled={!entries.length || !!pending} onClick={() => process('preview', entries)}>Validate all files</button>
             <button className="button primary" disabled={!ready || !!pending} onClick={() => process('confirm', entries)}>
-              {replacement ? 'Confirm replacement' : 'Confirm import'}
+              {replacement ? 'Confirm replacement' : 'Confirm import and view Overview'}
             </button>
             {replacement && <button className="button subtle" disabled={!!pending} onClick={() => { setReplacement(null); setEntries([]) }}>Cancel replacement</button>}
           </div>
@@ -139,7 +144,7 @@ export function DataHub({ role, revision, refresh }: { role: Role; revision: num
         {message && <div className="notice" role="status">{message}</div>}
       </div>
     </Panel>
-    {role === 'admin' && entries.map(entry => {
+    {!publicDemo && role === 'admin' && entries.map(entry => {
       const preview = entry.preview
       return <Panel key={entry.id} title={entry.file.name} detail={preview ?
         preview.ready + ' of ' + preview.total + ' rows ready · Detected ' + types[preview.detected_kind] : 'Awaiting validation'}>
@@ -188,7 +193,7 @@ export function DataHub({ role, revision, refresh }: { role: Role; revision: num
         rows={rows.filter(row => ['Active', 'Legacy'].includes(row.status)).map(row => [
           row.filename, types[row.kind] ?? row.kind, row.count, formatDate(row.created), row.status,
           <div className="button-row"><button className="button" onClick={() => setSelected(row.id)}>Preview</button>
-            {row.status === 'Active' && role === 'admin' && <>
+            {row.status === 'Active' && role === 'admin' && !publicDemo && <>
               <button className="button" disabled={!!pending} onClick={() => { setReplacement(row); setEntries([]); setError(''); setMessage(''); window.scrollTo(0, 0) }}>Replace</button>
               <button className="button" disabled={!!pending} onClick={() => remove(row)}>Delete</button>
             </>}</div>,

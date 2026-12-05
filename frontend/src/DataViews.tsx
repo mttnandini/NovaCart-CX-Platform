@@ -6,7 +6,9 @@ import { Comparison, ObservedDelivery } from './SprintViews'
 
 type Common = { role: Role; revision: number }
 type Filtered = Common & { filters: Filters; setFilters: (value: Filters) => void }
-export function Dashboard({ role, revision, onImport }: Common & { onImport?: () => void }) {
+export function Dashboard({ role, revision, onImport, views }: Common & {
+  onImport?: () => void; views: { title: string; open: () => void }[]
+}) {
   const result = useApi<Overview>('/overview', role, revision)
   return <Resource state={result}>{data => <>
     <div className="notice">Latest successful import · {data.latest_import ? new Date(data.latest_import).toLocaleString() : 'No datasets imported'} · {data.orders} unique linked orders</div>
@@ -17,7 +19,12 @@ export function Dashboard({ role, revision, onImport }: Common & { onImport?: ()
         ['Average rating', data.rating_average ?? '—', 'Mean of ' + data.rated + ' feedback ratings on a 1–5 scale.']
       ].map(([title, value, label]) => <article className="metric" key={title}><h2>{title}</h2><strong>{value}</strong><p>{label}</p></article>)}
     </div>
-    {!data.feedback && <DataNotice onImport={onImport}/>}
+    {!data.feedback && !data.orders && <DataNotice onImport={onImport}/>}
+    {(data.feedback > 0 || data.orders > 0) && <Panel title="Explore your imported data"
+      detail="These pages share the Data Hub import. Orders need order details, tickets need complaint feedback, and Urgent response shows only unresolved high-priority complaints.">
+      <div className="panel-body button-row">{views.map(view =>
+        <button className="button" key={view.title} onClick={view.open}>{view.title}</button>)}</div>
+    </Panel>}
     <div className="dashboard-grid">
       <Panel title="Complaint trend" detail="Each point counts complaints on the imported feedback date. Unknown means the date was unavailable."><Chart data={data.date} line/></Panel>
       <Panel title="Ticket status" detail="Counts active complaint tickets by current workspace status, including manual changes."><Breakdown values={data.status}/></Panel>
