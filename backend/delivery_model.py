@@ -121,6 +121,11 @@ def predict_new(artifact, inputs):
     data = prepare_features(frame)
     data = data.loc[data["dispatch_date"].gt(pd.Timestamp(artifact["source_last_day"])) &
                     ~data.index.isin(artifact["seen_ids"])]
+    return score_dispatch(artifact, data)
+
+
+def score_dispatch(artifact, data):
+    """Score prepared feature rows without reading outcome or ID history."""
     if data.empty:
         return {}
     scores = artifact["estimator"].predict_proba(model_facts(data, artifact["categories"], artifact["amount_cutoff"]))[:, 1]
@@ -144,11 +149,11 @@ def load_artifact(path, modified):
     return None
 
 
-def configured_delivery_model():
+def configured_delivery_model(*, isolated_test=False):
     # Only read versioned artifacts from the trusted delivery-specific directory.
-    from .db import PUBLIC_DEMO
+    from .db import PUBLIC_CSV_MODELS, PUBLIC_DEMO
 
-    if PUBLIC_DEMO:
+    if PUBLIC_DEMO and not (isolated_test and PUBLIC_CSV_MODELS):
         return None
     try:
         paths = sorted(model_directory().glob("dispatch-lr-*.joblib"))

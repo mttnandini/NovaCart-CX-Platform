@@ -16,7 +16,7 @@ def test_public_demo_isolated_and_read_only(tmp_path):
         "NOVACART_DATABASE_URL": f"sqlite:///{private_database.as_posix()}",
         "NOVACART_STATIC_DIR": str(static),
     }
-    subprocess.run([sys.executable, "-c", """
+    subprocess.run([sys.executable, "-c", r"""
 from fastapi.testclient import TestClient
 from backend.main import app
 
@@ -29,7 +29,15 @@ with TestClient(app) as client:
     assert all(item["simulated"] for item in client.get("/api/orders").json()["items"])
     assert client.get("/api/delivery-risk").json()["status"] == "Not configured"
     assert client.get("/api/reports/pdf").content.startswith(b"%PDF")
+    assert client.post("/api/test-data?kind=feedback", content=b"feedback_id,text\nTEST-ONLY,Package delayed\n",
+                       headers={"Content-Type":"text/csv"}).json()["results"][0]["source"] == "Rules"
+    assert client.get("/api/overview").json()["feedback"] == 4
+    assert client.get("/api/tickets/TEST-ONLY").status_code == 404
     assert client.post("/api/imports/confirm", headers=admin).status_code == 403
+    assert client.post("/api/datasets/batch/confirm", headers=admin).status_code == 403
+    assert client.delete("/api/datasets/demo?confirmed=true", headers=admin).status_code == 403
+    assert client.post("/api/delivery-risk", headers=admin).status_code == 403
+    assert client.post("/api/evaluation/labels", headers=admin).status_code == 403
     assert client.patch("/api/tickets/DEMO-F1", headers=admin, json={"status":"Resolved"}).status_code == 403
     assert client.put("/api/orders/settings", headers=admin, json={"high_threshold": 0.2}).status_code == 403
     assert client.post("/api/responses/simulate", headers=admin).status_code == 403

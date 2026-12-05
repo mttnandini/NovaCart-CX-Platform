@@ -32,10 +32,10 @@ MODEL_ACTIONS = {
 
 
 @lru_cache(maxsize=1)
-def configured_model():
-    from .db import PUBLIC_DEMO
+def configured_model(*, isolated_test=False):
+    from .db import PUBLIC_CSV_MODELS, PUBLIC_DEMO
 
-    if PUBLIC_DEMO:
+    if PUBLIC_DEMO and not (isolated_test and PUBLIC_CSV_MODELS):
         return None, "Model not configured"
     path = os.getenv("NOVACART_MODEL_PATH")
     if not path:
@@ -54,7 +54,7 @@ def configured_model():
         return None, "Configured classifier could not process raw text"
 
 
-def analyze(data):
+def analyze(data, *, isolated_test=False):
     message = data.get("text", "")
     content = message.casefold()
     matches = [name for name, rule in RULES.items() if re.search(rule, content)]
@@ -62,7 +62,7 @@ def analyze(data):
     supplied = data.get("category", "")
     category = supplied or (matches[0] if len(matches) == 1 else "Unclassified")
     source = "Imported" if supplied else "Rules"
-    model, _ = configured_model()
+    model, _ = configured_model(isolated_test=True) if isolated_test else configured_model()
     review_reason = ""
     if model is not None and content.strip():
         try:

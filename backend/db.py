@@ -10,6 +10,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 load_dotenv()
 PUBLIC_DEMO = os.getenv("NOVACART_PUBLIC_DEMO", "").strip().lower() in {"1", "true", "yes"}
+PUBLIC_CSV_MODELS = os.getenv("NOVACART_CSV_TEST_MODELS", "").strip().lower() in {"1", "true", "yes"}
 demo_storage = TemporaryDirectory(prefix="novacart-public-demo-") if PUBLIC_DEMO else None
 url = (f"sqlite:///{Path(demo_storage.name, 'demo.sqlite3').as_posix()}" if demo_storage else
        os.getenv("NOVACART_DATABASE_URL", "sqlite:///./novacart.sqlite3"))

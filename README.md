@@ -24,6 +24,7 @@ All settings are optional for local development. Copy `.env.example` to `.env` o
 | `NOVACART_MODEL_PATH` | Unset. Path to the optional trusted complaint classifier artifact. |
 | `NOVACART_DELIVERY_MODEL_DIR` | `models/delivery-risk/`. Trusted local directory for versioned dispatch models. |
 | `NOVACART_PUBLIC_DEMO` | Off for local development. Set to `1` for a read-only public demo using synthetic data. Both local model artifacts are disabled in this mode. |
+| `NOVACART_CSV_TEST_MODELS` | Off by default. Set to `1` to permit trusted server-side artifacts for isolated CSV inference in public demo mode. Regular demo views continue to use their existing model restrictions. |
 | `NOVACART_STATIC_DIR` | Unset for Vite development. Set to `frontend/dist` to serve the production frontend from FastAPI. Docker sets this automatically. |
 | `PORT` | Defaults to `10000` in Docker. The hosting provider can supply a different port. |
 
@@ -69,7 +70,7 @@ After reviewing staged files and publishing, invite Mrunal by GitHub username fr
 
 Use one **Docker Web Service** connected to the private repository’s `main` branch. It serves React and FastAPI on one URL. Select the repository root, use `./Dockerfile`, keep Docker's default start command, set the health check path to `/api/health`, and keep auto-deploy off until you are ready. Set `NOVACART_PUBLIC_DEMO=1`, which the image also defaults to. The web service can be publicly accessible while the GitHub repository stays private. [Render Docker deployment](https://render.com/docs/docker) · [Render web services](https://render.com/docs/web-services)
 
-Use a single instance without a persistent disk for Ashwin's demo. On startup it loads synthetic orders and complaints into separate temporary SQLite storage. Visitors can browse the walkthrough, Orders, tickets, analytics, reports and draft previews. Uploads and changes are blocked by the server, including requests with the demo Admin role. The complaint classifier and dispatch model artifacts are excluded, so model-dependent predictions and metrics display their unavailable states.
+Use a single instance without a persistent disk for Ashwin's demo. On startup it loads synthetic orders and complaints into separate temporary SQLite storage. Visitors can browse the walkthrough, Orders, tickets, analytics, reports, and draft previews. The server permits temporary uploads through **Test Your Data** and blocks changes to the application, including requests with the demo Admin role. The Docker image excludes model artifacts. Feedback testing uses rules if the classifier is unavailable, and delivery risk is unavailable without a trusted server-side dispatch artifact.
 
 For an authenticated internal deployment that needs persistence, use one instance with a paid persistent disk and point `NOVACART_DATABASE_URL` at an absolute path on that disk, for example `sqlite:////app/storage/novacart.sqlite3`. Add real access control before enabling writes on an internet-facing service. [Render persistent disks](https://render.com/docs/disks)
 
@@ -82,6 +83,29 @@ $env:NOVACART_STATIC_DIR = 'frontend/dist'
 ```
 
 Open <http://127.0.0.1:8001> and check that it labels the synthetic public workspace.
+
+## Test Your Data
+
+Open **Test Your Data** from Welcome or the sidebar, or go to <http://127.0.0.1:5173/#test-data>. To check public demo behavior, use the same route at port `8001` with the public configuration above. Select the dataset type, choose a synthetic CSV, and select **Analyze CSV**. The page displays an input preview, validation findings, scored rows, and a results CSV download.
+
+A minimal synthetic customer feedback file:
+
+```csv
+feedback_id,text
+TEST-01,My package was delayed
+TEST-02,I was charged twice
+```
+
+A minimal synthetic dispatch file:
+
+```csv
+order_id,order_date,dispatch_date,order_amount,discount_amount,items,is_first_order,account_age_days,lane_load_ratio,main_category,carrier,service_level,shipping_region
+TEST-ORDER,2026-10-01,2026-10-03,75,5,2,0,90,0.95,Furniture,Sample Parcel,Standard,West
+```
+
+The API accepts a raw UTF-8 comma-separated body with `Content-Type: text/csv` at `POST /api/test-data?kind=feedback` or `?kind=dispatch`. Limits are 256 KiB, 500 records, 64 columns, and eight seconds for reading and analysis. The service allows two concurrent tests, with a rate limit of 12 tests per client address and 60 per instance per minute. These limits are in memory per server process. No uploaded files, input excerpts, or results are written to storage. The browser holds the current result until it is cleared or the page is left.
+
+Local testing can use the existing model paths. To intentionally enable public-demo inference, set `NOVACART_CSV_TEST_MODELS=1` and supply a trusted artifact through the normal model settings. Visitors supply feature rows only. Test inference uses dispatch-time fields and does not train a model or look up historical outcomes by order ID.
 
 ## Verify the Data Hub and PDF export in Chrome
 

@@ -137,12 +137,16 @@ def ask(question, rows):
             "values": values, "dimension": dimension or "total"}
 
 
-def csv_response(name, rows, fields):
+def csv_text(rows, fields):
     output = io.StringIO()
     writer = csv.DictWriter(output, fieldnames=fields, extrasaction="ignore")
     writer.writeheader()
     for row in rows:
         writer.writerow({k: "'" + value if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")) else value
                          for k, value in row.items() if k in fields})
-    return Response(output.getvalue(), media_type="text/csv",
+    return output.getvalue()
+
+
+def csv_response(name, rows, fields):
+    return Response(csv_text(rows, fields), media_type="text/csv",
                     headers={"Content-Disposition": f'attachment; filename="{name}.csv"'})

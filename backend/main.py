@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from sklearn.metrics import confusion_matrix, precision_recall_fscore_support
 from sqlalchemy.exc import IntegrityError
 
+from .csv_testing import PATH as CSV_TEST_PATH, router as csv_test_router
 from .db import (PUBLIC_DEMO, Activity, DeliverySettings, Feedback, Label, Order, OrderTracking, Session, UrgencyLabel,
                  WarehouseCutoff, engine, initialize_schema, text_digest)
 from .datasets import commit_dataset, dataset_detail, dataset_for, delete_dataset, extract_plan, inventory, lock_sources, source_rows
@@ -50,11 +51,12 @@ async def lifespan(app):
 
 
 app = FastAPI(title="NovaCart CX Platform", lifespan=lifespan)
+app.include_router(csv_test_router)
 
 if PUBLIC_DEMO:
     @app.middleware("http")
     async def restrict_public_demo(request: Request, call_next):
-        read_post = request.method == "POST" and request.url.path in {"/api/ask", "/api/responses/draft"}
+        read_post = request.method == "POST" and request.url.path in {"/api/ask", "/api/responses/draft", CSV_TEST_PATH}
         if request.method not in {"GET", "HEAD", "OPTIONS"} and not read_post:
             return JSONResponse({"detail": "The public demo is read-only and uses synthetic data."}, status_code=403)
         return await call_next(request)

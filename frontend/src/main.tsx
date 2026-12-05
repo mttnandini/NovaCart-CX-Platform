@@ -1,10 +1,11 @@
 import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Activity, Bell, ChartNoAxesCombined, CircleGauge, Database, FileBarChart, House, Menu, Package, ScanSearch, Send, Ticket, Users } from 'lucide-react'
+import { Activity, Bell, ChartNoAxesCombined, CircleGauge, Database, FileBarChart, FileUp, House, Menu, Package, ScanSearch, Send, Ticket, Users } from 'lucide-react'
 import { Analytics, Customers, Dashboard, Evaluation, Reports } from './DataViews'
 import { DataHub } from './DataHub'
 import { Orders } from './Orders'
 import { DeliveryRisk } from './SprintViews'
+import { TestData } from './TestData'
 import { Queue, TicketDrawer } from './TicketViews'
 import { Walkthrough } from './Walkthrough'
 import { useApi } from './api'
@@ -16,6 +17,7 @@ const navigation = [
     { id: 'welcome', title: 'Welcome', icon: House, description: 'Choose a workspace to get started.' },
     { id: 'overview', title: 'Overview', icon: CircleGauge, description: 'Track customer feedback and the complaint queue.' },
     { id: 'imports', title: 'Data Hub', icon: Database, description: 'Validate, import and manage the datasets used across NovaCart.' },
+    { id: 'test-data', title: 'Test Your Data', icon: FileUp, description: 'Analyze a sample CSV in a temporary workspace.' },
   ] },
   { group: 'Operations', items: [
     { id: 'orders', title: 'Orders', icon: Package, description: 'Track imported orders, delivery risk, and internal alerts.' },
@@ -40,6 +42,10 @@ const tourSteps = {
     'Switch to Admin in the top bar, then choose feedback, order or dispatch CSVs.',
     'Validate the preview, check matching IDs and metric changes, then confirm Append, Update or Replace.',
     'Check Dataset inventory and Import history for sources, dates and batches.',
+  ],
+  'test-data': [
+    'Choose feedback or dispatch orders and upload a synthetic or non-sensitive CSV.',
+    'Review validation findings and download the analysis without importing records.',
   ],
   overview: [
     'Check feedback volume, open urgent issues and average rating.',
@@ -148,6 +154,7 @@ function App() {
             </div>
             {page === 'overview' && <Dashboard {...common} onImport={role === 'admin' ? () => navigate('imports') : undefined}/>}
             {page === 'imports' && <DataHub {...common}/>}
+            {page === 'test-data' && <TestData role={role}/>}
             {page === 'orders' && <Orders {...common}/>}
             {['tickets', 'urgent', 'responses', 'intelligence'].includes(page) && <Queue key={page}
               mode={page as 'tickets' | 'urgent' | 'responses' | 'intelligence'} {...common} openTicket={setTicket}/>}
@@ -169,6 +176,9 @@ function Welcome({ enter, navigate }: { enter: (role: Role) => void; navigate: (
   return <div className="welcome">
     <div className="welcome-intro"><Logo/><h1>Welcome to the NovaCart Customer Experience Command Center</h1>
       <p>Manage customer feedback, investigate complaints and coordinate support from one workspace.</p></div>
+    <div className="button-row" style={{ marginTop: 16 }}>
+      <button className="button primary" onClick={() => navigate('test-data')}><FileUp size={16}/>Test Your Data</button>
+    </div>
     <Walkthrough chapters={chapters} navigate={navigate}/>
     <div className="welcome-grid">
       <section className="welcome-card"><span className="empty-icon"><CircleGauge size={21}/></span><h2>Admin workspace</h2>
