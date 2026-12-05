@@ -107,6 +107,7 @@ function App() {
   const [revision, setRevision] = useState(0)
   const [ticket, setTicket] = useState('')
   const [filters, setFilters] = useState<Filters>({})
+  const [importMessage, setImportMessage] = useState('')
   const [sidebar, setSidebar] = useState(false)
   const alerts = useApi<{ count: number }>('/alerts', role, revision)
   const demo = useApi<{ public_demo: boolean }>('/demo', role)
@@ -120,6 +121,12 @@ function App() {
     setRole(next); localStorage.setItem('novacart-role', next)
   }
   const common = { role, revision, refresh: () => setRevision(value => value + 1) }
+  function imported(message: string) {
+    setImportMessage(message)
+    setFilters({})
+    common.refresh()
+    navigate('overview')
+  }
   return <div className="app">
     <a className="skip-link" href="#main-content">Skip to main content</a>
     <aside className={'sidebar' + (sidebar ? ' open' : '')}>
@@ -152,8 +159,13 @@ function App() {
             <div className="page-heading"><div><h1>{active.title}</h1><p>{active.description}</p></div>
               {page === 'overview' && role === 'admin' && <button className="button" onClick={() => navigate('imports')}><Database size={16}/>Manage data</button>}
             </div>
-            {page === 'overview' && <Dashboard {...common} onImport={role === 'admin' ? () => navigate('imports') : undefined}/>}
-            {page === 'imports' && <DataHub {...common}/>}
+            {page === 'overview' && importMessage && <div className="notice" role="status">{importMessage} Operations and Insights now use this shared data.
+              <button className="button subtle" onClick={() => setImportMessage('')}>Dismiss</button></div>}
+            {page === 'overview' && <Dashboard {...common} onImport={role === 'admin' && !demo.data?.public_demo ? () => navigate('imports') : undefined}
+              views={entries.filter(entry => ['orders', 'tickets', 'urgent', 'responses', 'customers', 'analytics'].includes(entry.id))
+                .map(entry => ({ title: entry.title, open: () => navigate(entry.id) }))}/>}
+            {page === 'imports' && <DataHub {...common} onImported={imported} publicDemo={!!demo.data?.public_demo}
+              onTest={() => navigate('test-data')}/>}
             {page === 'test-data' && <TestData role={role}/>}
             {page === 'orders' && <Orders {...common}/>}
             {['tickets', 'urgent', 'responses', 'intelligence'].includes(page) && <Queue key={page}
