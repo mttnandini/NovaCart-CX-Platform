@@ -1,0 +1,11 @@
+fastapi==0.115.14
+uvicorn>=0.34,<1
+sqlalchemy>=2,<3
+pandas>=2.2,<4
+scikit-learn==1.7.2
+python-multipart>=0.0.20,<1
+python-dotenv>=1,<2
+pytest>=8,<10
+httpx>=0.28,<0.29
+reportlab>=4,<5
+pypdf>=5,<8

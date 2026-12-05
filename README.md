@@ -1,0 +1,147 @@
+# NovaCart CX Platform
+
+A customer experience and operations command center for feedback imports, complaint triage, ticket follow-up, order delivery risk, and reporting.
+
+## Architecture
+
+| Layer | Responsibility |
+| --- | --- |
+| `frontend/` | React and TypeScript interface. Vite serves local development and builds static assets. Recharts renders analytics. |
+| `backend/main.py` | FastAPI routes for imports, tickets, analytics, order tracking and PDF/CSV exports. |
+| `backend/db.py`, `backend/datasets.py` | SQLAlchemy with SQLite. Imports track source records and merge stable order and feedback IDs. |
+| `backend/intelligence.py` | Rule-based complaint triage and an optional trusted complaint classifier. |
+| `backend/delivery_model.py`, `backend/order_delivery.py` | Separate Logistic Regression dispatch model, evaluation and order lifecycle. |
+
+The frontend uses relative `/api` URLs. Vite proxies those requests to FastAPI during development. In the Docker deployment, FastAPI serves the built frontend and API on the same origin.
+
+## Environment
+
+All settings are optional for local development. Copy `.env.example` to `.env` only when you need to change a setting. Leave local artifacts and data out of Git and the Docker image.
+
+| Variable | Default and purpose |
+| --- | --- |
+| `NOVACART_DATABASE_URL` | `sqlite:///./novacart.sqlite3`. Local workspace database. Public demo mode uses its own temporary database. |
+| `NOVACART_MODEL_PATH` | Unset. Path to the optional trusted complaint classifier artifact. |
+| `NOVACART_DELIVERY_MODEL_DIR` | `models/delivery-risk/`. Trusted local directory for versioned dispatch models. |
+| `NOVACART_PUBLIC_DEMO` | Off for local development. Set to `1` for a read-only public demo using synthetic data. Both local model artifacts are disabled in this mode. |
+| `NOVACART_STATIC_DIR` | Unset for Vite development. Set to `frontend/dist` to serve the production frontend from FastAPI. Docker sets this automatically. |
+| `PORT` | Defaults to `10000` in Docker. The hosting provider can supply a different port. |
+
+## Run locally
+
+Use Python 3.12 and Node.js 20.19+ or 22.12+. Run these commands from the project root in PowerShell.
+
+Backend:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+```
+
+Frontend, in a second terminal:
+
+```powershell
+npm.cmd --prefix frontend ci
+npm.cmd --prefix frontend run dev
+```
+
+Open http://127.0.0.1:5173. The API reference runs at http://127.0.0.1:8000/docs.
+
+## Collaborate on GitHub
+
+Create an empty **private** GitHub repository named `NovaCart-CX-Platform`. From this project directory, replace `YOUR-GITHUB-OWNER` with the owner of that repository. If you already have an upstream checkout elsewhere, use it to preserve its Git history.
+
+```powershell
+git init -b main
+git add -- .gitignore .dockerignore .env.example Dockerfile README.md requirements.txt 06_model.py backend frontend tests
+git status --short
+git diff --cached --stat
+git diff --cached
+git commit -m "Prepare NovaCart CX Platform for team review and demo"
+git remote add origin https://github.com/YOUR-GITHUB-OWNER/NovaCart-CX-Platform.git
+git push -u origin main
+```
+
+After reviewing staged files and publishing, invite Mrunal by GitHub username from the repository’s **Settings → Collaborators**. [GitHub collaborator instructions](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/repository-access-and-collaboration/inviting-collaborators-to-a-personal-repository)
+
+## Public demo on Render
+
+Use one **Docker Web Service** connected to the private repository’s `main` branch. It serves React and FastAPI on one URL. Select the repository root, use `./Dockerfile`, keep Docker's default start command, set the health check path to `/api/health`, and keep auto-deploy off until you are ready. Set `NOVACART_PUBLIC_DEMO=1`, which the image also defaults to. The web service can be publicly accessible while the GitHub repository stays private. [Render Docker deployment](https://render.com/docs/docker) · [Render web services](https://render.com/docs/web-services)
+
+Use a single instance without a persistent disk for Ashwin's demo. On startup it loads synthetic orders and complaints into separate temporary SQLite storage. Visitors can browse the walkthrough, Orders, tickets, analytics, reports and draft previews. Uploads and changes are blocked by the server, including requests with the demo Admin role. The complaint classifier and dispatch model artifacts are excluded, so model-dependent predictions and metrics display their unavailable states.
+
+For an authenticated internal deployment that needs persistence, use one instance with a paid persistent disk and point `NOVACART_DATABASE_URL` at an absolute path on that disk, for example `sqlite:////app/storage/novacart.sqlite3`. Add real access control before enabling writes on an internet-facing service. [Render persistent disks](https://render.com/docs/disks)
+
+To smoke-test the public configuration locally after building the frontend, use a separate PowerShell terminal:
+
+```powershell
+$env:NOVACART_PUBLIC_DEMO = '1'
+$env:NOVACART_STATIC_DIR = 'frontend/dist'
+.\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8001
+```
+
+Open <http://127.0.0.1:8001> and check that it labels the synthetic public workspace.
+
+## Verify the Data Hub and PDF export in Chrome
+
+1. With both local servers running, open <http://127.0.0.1:5173/#imports> in Chrome and select **Admin workspace**.
+2. Click **Choose CSV files** or drag files from File Explorer onto the drop area. For a multi-file check, select two or more of the Gold CSVs together. The Data Hub accepts customer feedback, order analytics, orders at dispatch, and joined feedback with orders.
+3. Click **Validate all files** or **Validate preview** on an individual file. Check each detected type, mapping, warnings, and sample. Choose a different type or mapping when needed and validate again. Feedback needs a stable feedback ID and a mapped text column. Orders and joined files also need an order ID column. A blank order ID on one feedback row leaves that row unlinked.
+4. Enter the source date if known. Choose **Append** to admit new stable IDs or **Update** to add IDs and merge supplied values into existing records. Preview compares the incoming extract to the previous active extract of its type and reports rows the selected mode will apply. A differently formatted extract with no effective changes can still be recorded for comparison. Click **Confirm import** to commit the batch together. The import history shows its batch ID, source date and applied row count.
+5. Open <http://127.0.0.1:5173/#reports>, adjust filters if needed, and click **Download PDF**. Open the downloaded `novacart-cx-report.pdf` from Chrome's downloads. The report includes source coverage, complaint charts, priority and status breakdowns, data-quality findings, model status, and operational recommendations. CSV exports remain available.
+
+The Data Hub accepts up to 20 files per batch and 10 MiB per file. CSV support includes UTF-8, Windows-1252, delimiter detection, and common header aliases. IDs are case-sensitive. Invalid dates and ratings are omitted while the rest of the row is retained. Preview is read-only. Exact files are deduplicated by type, with order-only types sharing the same deduplication scope. Order and feedback records are counted once per ID. Order-level sources take precedence over joined order values, and newer contributions supply values within the same precedence level.
+
+Use **Preview**, **Replace**, or **Delete** on source-tracked inventory rows. Replacement takes one CSV and requires explicit confirmation. Deletion removes the source from active analytics and restores values supplied by other active sources when present. Ticket assignments, states, activity, responses, and human labels are retained. Go to **Tickets → Show archived tickets** to find previous complaints whose source is gone. The import history retains deleted and replaced entries. Imports from earlier versions are labeled **Legacy** because their row-level source provenance was unavailable. Legacy data remains active and is read-only in the inventory.
+
+Explicit complaint flags are authoritative. Where the flag is absent or unknown, a complaint-category value or supported complaint text signal can identify a complaint. Map generic product categories to neither complaint category nor flag. Positive or unclassified feedback remains part of feedback totals. Rating analysis uses numeric ratings on a 1–5 scale. Imported tickets begin as New and activity is recorded from workspace operations.
+
+## Classifier and evaluation
+
+Rules provide an explainable urgency, category where supported, and suggested action. Ambiguous classifications can be reviewed in Complaint intelligence. For a locally trusted scikit-learn pipeline exported from the triage project, set `NOVACART_MODEL_PATH` in a root `.env` file and restart the backend. The adapter expects a joblib artifact exposing `predict(list[str])` over raw text, typically a fitted TF-IDF vectorizer and Logistic Regression packaged as a single pipeline. Only load artifacts you trust. The classifier integration point lives in `backend/intelligence.py`. Use **Complaint intelligence** to reprocess imported tickets.
+
+Export a stratified review CSV from **Model evaluation**, fill `human_category` and/or `human_urgency`, mark reviewed rows `human_verified=yes`, and reimport the sheet as Admin. Keep the text digest in the export so the app can reject stale reviews if an extract changes the complaint. Category evaluation supports Rules and Classifier. Urgency evaluation scores the applied priority. The app reports precision, recall, F1, support, a confusion matrix and mismatches for verified labels it can score. Use independent holdout labels for classifier evaluation. Agents can record review notes separately in the ticket activity log.
+
+## Delivery service
+
+The dispatch model adapts the final Logistic Regression from the preserved `06_model.py` reference. Run the adapter from the project root after reviewing a trusted Gold extract:
+
+```powershell
+.\.venv\Scripts\python.exe -m backend.delivery_model 'C:\path\to\orders_at_dispatch.csv'
+```
+
+The command fits on known outcomes before October 2025 and evaluates October 2025 onward. Use `--test-from YYYY-MM` for another chronological split. Training writes a new version to `models/delivery-risk/` by default and leaves SQLite untouched. Use `NOVACART_DELIVERY_MODEL_DIR` to configure a different trusted local model directory. The adapter derives whole days from the order and dispatch calendar dates. Same-day dispatch-hour details, outcome fields and post-delivery fields are excluded from the model matrix.
+
+Open **Delivery risk** to see held-out AUC and threshold counts. Import the matching Gold CSV as **Orders at dispatch** in **Data Hub** to link results to active orders and tickets. For a dispatch CSV already imported with an older app version, reapply it through the Data Hub as a new extract if its dispatch features are needed for new predictions. Historical scores come from held-out labeled orders. New scores require complete dispatch-time features, an unseen order ID and a dispatch date after the latest day in the training extract. Ticket details use the proposed 10% threshold. The dashboard threshold can be changed for exploration. Evaluation measures discrimination on the held-out sample and does not establish production readiness.
+
+The **Delivery risk** page accepts an admin-supplied prediction CSV from the delivery team with `order_id,risk_probability,model_version,predicted_at,feature_columns`. Supply one order per row, a probability from 0 to 1, a timestamp with a time-zone offset, and pipe-separated dispatch-time feature names. The app validates the declared features against the allowlist in `backend/delivery.py` and checks order IDs, timestamps and duplicate predictions. This verifies the submitted file and feature declarations. The delivery team owns the training and scoring pipeline and its feature lineage.
+
+Analytics and PDF reports use observed outcomes for late rates, with late orders divided by orders with known outcomes. The rating and support breakdown joins feedback and tickets to orders by order ID and shows sample counts. The risk dashboard displays **Not configured** when the selected source has no available order predictions. Retrospective Gold labels are used for supervised training, evaluation and descriptive reporting.
+
+### Order Delivery Prediction
+
+Open **Operations → Orders**. Confirming an order or dispatch CSV in **Data Hub** tracks its orders by stable ID. Lifecycle uses the imported status and milestone dates. For an undelivered order, the lifecycle can show Delayed after the promised deadline. An offset-aware deadline uses its declared offset. Date-only deadlines are evaluated after the full day in the workspace time zone (America/New_York).
+
+New dispatch scores are stored when eligible dispatch inputs or the model version change. Use **Refresh predictions** after placing a new artifact in the model directory or to backfill earlier imports. Dashboard reads do not retrain or rescore. A revised promise makes an earlier operational score unavailable until a new qualifying dispatch snapshot is scored. Historical holdout scores and external prediction files remain available in **Delivery risk**. Historical scores shown in Orders are retrospective and never open operational alerts.
+
+The order-stage estimate requires historical order-at-receipt snapshots, original promises and verified outcomes joined by order ID. For warehouse checks, enter a verified daily cutoff and IANA zone per warehouse. The CSV must supply the matching `warehouse_id` and an `order_date` timestamp with offset. Cutoff checks indicate same-day eligibility and do not supply a delivery probability or assume a warehouse operating calendar.
+
+Order alerts are internal. The 10% alert cutoff is provisional and can be changed by an admin. Drafts are editable previews and the Orders module does not send them. To inspect simulated orders, use unique sample order IDs and `is_simulated=yes` in an isolated workspace. Simulated alerts are excluded from the operational alert list.
+
+## Persistence and limits
+
+SQLite persists to `novacart.sqlite3` by default. Startup creates the source-tracking tables and adds a backward-compatible active flag to existing feedback. Existing rows remain active. Copy `.env.example` to `.env` to override the database URL. PostgreSQL adoption requires a driver and migration and concurrency testing.
+
+Role selection and admin checks are for local demo use. Access is based on a client-supplied role. Response approvals and simulations are recorded locally, and ticket status is updated separately through ticket operations. Ask NovaCart handles supported count and grouping questions. Use filters for specific dates, regions, categories, carriers, priorities or statuses.
+
+## Verification
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+npm.cmd --prefix frontend run build
+```
+
+If the Windows sandbox blocks Vite's default config bundler from traversing parent directories, run `npm.cmd --prefix frontend run build -- --configLoader runner`.
+
+Backend tests use isolated fixtures to cover batch detection, import atomicity, deduplication, lifecycle safety, reporting, and the existing support workflows. Fixtures never populate the workspace database. Reports use vector charts with up to eight labels per comparison and show up to ten unresolved high-priority tickets. For specific date or location questions, use the Analytics filters before asking.

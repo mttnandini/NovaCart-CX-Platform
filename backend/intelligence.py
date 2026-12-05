@@ -1,0 +1,102 @@
+import os
+import re
+import warnings
+from functools import lru_cache
+from math import isfinite
+
+import joblib
+from sklearn.exceptions import InconsistentVersionWarning
+
+RULES = {
+    "Late delivery": r"\b(late delivery|late shipment|delayed|delivery delay|overdue|not arrived|never arrived)\b",
+    "Missing order": r"\b(missing order|never received|not received|package missing|lost package)\b",
+    "Damaged item": r"\b(damaged|broken|defective|cracked)\b",
+    "Wrong item": r"\b(wrong item|wrong product|incorrect item)\b",
+    "Billing or refund": r"\b(refund|overcharged|duplicate charge|charged twice|unauthorized charge)\b",
+}
+ACTIONS = {
+    "Late delivery": "Check the carrier scan and promised delivery date.",
+    "Missing order": "Verify delivery evidence and review replacement eligibility.",
+    "Damaged item": "Confirm the affected items and review replacement eligibility.",
+    "Wrong item": "Verify the ordered and received items and review exchange options.",
+    "Billing or refund": "Review the payment and refund records before proposing a remedy.",
+}
+HIGH = r"\b(unauthorized charge|charged twice|duplicate charge|fraud|unsafe|injury|hazard)\b"
+MODEL_ACTIONS = {
+    "late delivery": ACTIONS["Late delivery"], "missing package": ACTIONS["Missing order"],
+    "tracking / updates": "Verify the latest carrier scan before sharing a delivery update.",
+    "damaged / wrong item": "Verify the item and review replacement or return eligibility.",
+    "refund / return": "Verify the return and refund records before promising a remedy.",
+    "billing / promotion": ACTIONS["Billing or refund"],
+}
+
+
+@lru_cache(maxsize=1)
+def configured_model():
+    from .db import PUBLIC_DEMO
+
+    if PUBLIC_DEMO:
+        return None, "Model not configured"
+    path = os.getenv("NOVACART_MODEL_PATH")
+    if not path:
+        return None, "Model not configured"
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", InconsistentVersionWarning)
+            model = joblib.load(path)
+        if not callable(getattr(model, "predict", None)):
+            return None, "Artifact must expose predict(raw_texts)"
+        model.predict([""])
+        return model, "Configured classifier loaded"
+    except InconsistentVersionWarning:
+        return None, "Configured classifier requires its training version of scikit-learn"
+    except Exception:
+        return None, "Configured classifier could not process raw text"
+
+
+def analyze(data):
+    message = data.get("text", "")
+    content = message.casefold()
+    matches = [name for name, rule in RULES.items() if re.search(rule, content)]
+    signals = re.search(HIGH, content)
+    supplied = data.get("category", "")
+    category = supplied or (matches[0] if len(matches) == 1 else "Unclassified")
+    source = "Imported" if supplied else "Rules"
+    model, _ = configured_model()
+    review_reason = ""
+    if model is not None and content.strip():
+        try:
+            predicted = str(model.predict([message])[0]).strip()
+            if not predicted:
+                review_reason = "Classifier returned no category."
+            elif not supplied:
+                category, source = predicted, "Classifier"
+            elif predicted.casefold() != supplied.casefold():
+                review_reason = f"Classifier category ({predicted}) differs from the imported category."
+            if not review_reason and callable(getattr(model, "predict_proba", None)):
+                scores = list(model.predict_proba([message])[0])
+                if not scores or any(not isfinite(score) or not 0 <= score <= 1 for score in scores):
+                    review_reason = "Classifier did not return valid scores."
+                elif max(scores) < 0.60:
+                    review_reason = "Classifier score falls below the workspace review threshold."
+            elif not review_reason:
+                review_reason = "Classifier supplied no score for automatic review."
+        except Exception:
+            review_reason = "Classifier could not score this message."
+    declared = data.get("urgency", "").title()
+    if signals:
+        urgency, reason = "High", f'Text includes “{signals.group()}”. Verify the issue promptly.'
+    elif declared in {"High", "Medium", "Low"}:
+        urgency, reason = declared, "Priority was supplied in the imported record."
+    elif matches:
+        urgency, reason = "Medium", "Complaint text matches a recognized support issue."
+    else:
+        urgency, reason = "Low", "No high-priority signal was found. Review sparse or ambiguous reports."
+    if not review_reason and category.casefold() in {"unclassified", "general feedback"}:
+        review_reason = "The message has no specific complaint classification."
+    if not review_reason and len(matches) > 1 and not supplied:
+        review_reason = "The message mentions more than one support issue."
+    return dict(category=category, source=source, urgency=urgency, reason=reason,
+                suggestion=ACTIONS.get(category) or MODEL_ACTIONS.get(category.casefold()) or
+                "Review the feedback and verify order details before responding.",
+                review=bool(review_reason), review_reason=review_reason)
